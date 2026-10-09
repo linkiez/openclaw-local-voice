@@ -212,17 +212,20 @@ export class Microphone implements AudioFrameSource {
  *
  * @param microphone - Source of fixed-size PCM16 frames.
  * @param timeoutMs - Optional capture window before speech starts.
+ * @param onIdle - Optional handler called every 500 ms after 2 seconds of silence.
  * @returns Captured audio, or null when no valid utterance is detected.
  */
 export async function captureUtterance(
   microphone: AudioFrameSource,
   timeoutMs?: number,
+  onIdle?: (quietDurationMs: number) => Promise<boolean> | boolean,
 ): Promise<Buffer | null> {
   const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
   const preRoll: Buffer[] = [];
   let activeFrames: Buffer[] | undefined;
   let loudFrames = 0;
   let quietFrames = 0;
+  let idleFrames = 0;
   let voicedFrames = 0;
 
   while (true) {
@@ -250,11 +253,25 @@ export async function captureUtterance(
       if (preRoll.length > PRE_ROLL_FRAMES) {
         preRoll.shift();
       }
+      idleFrames =
+        rms < appConfig.rmsThreshold * 0.7 ? idleFrames + 1 : 0;
       loudFrames = rms >= appConfig.rmsThreshold ? loudFrames + 1 : 0;
       if (loudFrames >= 2) {
         activeFrames = [...preRoll];
         voicedFrames = loudFrames;
         quietFrames = 0;
+        idleFrames = 0;
+        continue;
+      }
+      if (
+        onIdle &&
+        idleFrames >= 20 &&
+        idleFrames % 5 === 0 &&
+        (await onIdle(idleFrames * FRAME_MS))
+      ) {
+        preRoll.length = 0;
+        loudFrames = 0;
+        idleFrames = 0;
       }
       continue;
     }

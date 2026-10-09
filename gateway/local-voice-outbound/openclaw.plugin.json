@@ -1,0 +1,24 @@
+{
+  "id": "local-voice-outbound",
+  "name": "Local Voice Outbound",
+  "description": "Queues agent-initiated speech on the paired local voice node.",
+  "activation": {
+    "onStartup": false
+  },
+  "enabledByDefault": false,
+  "contracts": {
+    "tools": [
+      "speak_to_local_voice"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "target": {
+        "type": "string",
+        "description": "SSH target for the paired local voice node."
+      }
+    }
+  }
+}

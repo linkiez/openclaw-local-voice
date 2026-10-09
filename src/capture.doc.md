@@ -9,6 +9,8 @@ Captura áudio mono PCM16 com `parec` e identifica trechos de fala por RMS.
 - Iniciar e encerrar o processo de captura sem shell.
 - Ler quadros de 100 ms com timeout opcional.
 - Manter pré-roll, detectar silêncio e limitar duração da fala.
+- Executar uma verificação ociosa após 2 segundos de silêncio sem interromper
+  uma fala detectada.
 
 ## Entradas e saídas
 
@@ -22,19 +24,22 @@ export class Microphone implements AudioFrameSource;
 export function captureUtterance(
   microphone: AudioFrameSource,
   timeoutMs?: number,
+  onIdle?: (quietDurationMs: number) => Promise<boolean> | boolean,
 ): Promise<Buffer | null>;
 ```
 
 ## Fluxo principal
 
 `parec` → quadros PCM16 de 100 ms → pré-roll de 5 quadros → início após 2 quadros
-altos → fim após 7 quadros silenciosos ou 12 segundos.
+altos → fim após 7 quadros silenciosos ou 12 segundos. Enquanto aguarda uma fala,
+a verificação ociosa pode pausar e retomar o microfone somente após 2 segundos
+abaixo do limiar de voz.
 
 ## Tratamento de erros e casos-limite
 
-Falhas de inicialização, ausência de saída de áudio, fechamento do stream e
-leitura concorrente rejeitam a operação. Quadros curtos não constituem uma fala
-válida.
+Falhas de inicialização, ausência de saída de áudio, fechamento do stream,
+leitura concorrente e erros da verificação ociosa rejeitam a operação. Quadros
+curtos não constituem uma fala válida.
 
 ## Exemplos
 

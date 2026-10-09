@@ -14,6 +14,7 @@ import { appConfig } from "./config.js";
 import { createGatewayCall, askOpenClaw } from "./gateway.js";
 import { loadWhisper, transcribe } from "./inference.js";
 import { KokoroWorkerClient } from "./tts-worker-client.js";
+import { LocalVoiceInbox } from "./voice-inbox.js";
 
 const runFile = promisify(execFile);
 const logger = {
@@ -94,13 +95,52 @@ async function playPcm(pcm16: Buffer, sampleRate: number): Promise<void> {
 async function speak(
   text: string,
   ttsWorker: KokoroWorkerClient,
-): Promise<void> {
+): Promise<boolean> {
   const plainText = spokenText(text);
   if (!plainText) {
-    return;
+    return false;
   }
   const audio = await ttsWorker.synthesize(plainText);
   await playPcm(audio.pcm16, audio.sampleRate);
+  return true;
+}
+
+async function speakNextQueuedMessage(
+  microphone: Microphone,
+  ttsWorker: KokoroWorkerClient,
+  inbox: LocalVoiceInbox,
+): Promise<boolean> {
+  const message = await inbox.claimNext();
+  if (!message) {
+    return false;
+  }
+
+  let microphoneStopped = false;
+  try {
+    await microphone.stop();
+    microphoneStopped = true;
+    if (await speak(message.text, ttsWorker)) {
+      logger.info("Proactive local voice message played");
+    } else {
+      logger.info("Discarded a queued message without speakable text");
+    }
+    await inbox.acknowledge(message.id);
+    return true;
+  } catch (error) {
+    try {
+      await inbox.release(message.id);
+    } catch (releaseError) {
+      throw new AggregateError(
+        [error, releaseError],
+        "Voice delivery failed and its queued message could not be restored",
+      );
+    }
+    throw error;
+  } finally {
+    if (microphoneStopped) {
+      await microphone.start();
+    }
+  }
 }
 
 async function respond(
@@ -212,8 +252,10 @@ async function handleWake(
 export async function main(): Promise<void> {
   const microphone = new Microphone();
   const ttsWorker = new KokoroWorkerClient();
+  const inbox = new LocalVoiceInbox();
   let model: Awaited<ReturnType<typeof loadWhisper>> | undefined;
   let stopping = false;
+  let nextInboxCheckAt = 0;
   const stop = (): void => {
     stopping = true;
     void microphone.stop().catch((error: unknown) => {
@@ -224,6 +266,7 @@ export async function main(): Promise<void> {
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   try {
+    await inbox.recoverInterrupted();
     void ttsWorker.warmUp().then(
       () => logger.info("Local Kokoro TTS is ready"),
       (error: unknown) => logger.error("Local Kokoro TTS warm-up failed", error),
@@ -238,7 +281,27 @@ export async function main(): Promise<void> {
     );
     while (!stopping) {
       try {
-        const pcm = await captureUtterance(microphone);
+        const pcm = await captureUtterance(
+          microphone,
+          undefined,
+          async (quietDurationMs) => {
+            const now = Date.now();
+            if (quietDurationMs < 2_000 || now < nextInboxCheckAt) {
+              return false;
+            }
+            nextInboxCheckAt = now + 500;
+            try {
+              return await speakNextQueuedMessage(microphone, ttsWorker, inbox);
+            } catch (error) {
+              nextInboxCheckAt = Date.now() + 30_000;
+              logger.error(
+                "Could not play a queued local voice message; it remains queued",
+                error,
+              );
+              return false;
+            }
+          },
+        );
         if (!pcm) {
           continue;
         }

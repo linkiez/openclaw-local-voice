@@ -38,6 +38,24 @@ test("returns null when the capture window contains no speech", async () => {
   assert.equal(await captureUtterance(source, 1_000), null);
 });
 
+test("checks for queued speech only after sustained silence and resets pre-roll", async () => {
+  const source = new FrameSource([
+    ...Array.from({ length: 20 }, () => frame(0)),
+    ...Array.from({ length: 4 }, () => frame(500)),
+    ...Array.from({ length: 7 }, () => frame(0)),
+  ]);
+  const idleDurations: number[] = [];
+
+  const audio = await captureUtterance(source, undefined, async (durationMs) => {
+    idleDurations.push(durationMs);
+    return true;
+  });
+
+  assert.ok(audio);
+  assert.deepEqual(idleDurations, [2_000]);
+  assert.equal(audio.readInt16LE(0), 500);
+});
+
 test("rejects a malformed short PCM frame", async () => {
   const source = new FrameSource([Buffer.alloc(FRAME_BYTES - 1)]);
 

@@ -9,7 +9,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "npm run build && node --test dist/tests/*.test.js",
+    "test": "npm run build && node --test dist/tests/*.test.js gateway/local-voice-outbound/sender.test.mjs",
     "start": "node dist/src/main.js",
     "models:download": "npm run build && node dist/src/models/download.js",
     "tts": "node dist/src/tts-cli.js"
