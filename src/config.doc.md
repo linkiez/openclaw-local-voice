@@ -22,6 +22,7 @@ Gateway.
 export const appConfig: Readonly<{
   voiceDataDirectory: string;
   whisperModel: string;
+  agentId: string;
   sessionKey: string;
   commandWaitMs: number;
   followUpWaitMs: number;
@@ -32,7 +33,8 @@ export const appConfig: Readonly<{
 ## Fluxo principal
 
 Resolve diretórios e modelo Whisper, valida ganho/limiar e exporta os valores
-consumidos pela captura, inferência, worker e Gateway.
+consumidos pela captura, inferência, worker e Gateway. A conversa de voz usa o
+agente `infra-monitor` e uma sessão persistente vinculada a esse agente.
 
 ## Tratamento de erros e casos-limite
 

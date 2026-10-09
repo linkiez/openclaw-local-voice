@@ -84,6 +84,49 @@ test("sends a voice turn into the persistent session and returns its final reply
   assert.match(String(callOrder[1]?.params.message), /Que horas são\?/);
 });
 
+test("routes default local voice turns through the infra-monitor session", async () => {
+  const callOrder: Array<{ method: string; params: Record<string, unknown> }> = [];
+  let historyCount = 0;
+  const gatewayCall: GatewayCall = async (method, params) => {
+    callOrder.push({ method, params });
+    if (method === "chat.send") {
+      return { runId: "infra-run", status: "started" };
+    }
+    historyCount += 1;
+    return historyCount === 1
+      ? {
+          messages: [],
+          sessionInfo: { hasActiveRun: false, activeRunIds: [] },
+        }
+      : {
+          messages: [
+            {
+              role: "assistant",
+              content: "Resposta do monitor.",
+              timestamp: 1,
+            },
+          ],
+          sessionInfo: { hasActiveRun: false, activeRunIds: [] },
+        };
+  };
+
+  await askOpenClaw(
+    "Status da infraestrutura",
+    gatewayCall,
+    undefined,
+    undefined,
+    async () => undefined,
+  );
+
+  assert.ok(
+    callOrder.every(
+      ({ params }) =>
+        params.agentId === "infra-monitor" &&
+        params.sessionKey === "agent:infra-monitor:explicit:openclaw-local-voice",
+    ),
+  );
+});
+
 test("extracts text from string and structured Gateway message content", () => {
   assert.equal(extractChatMessageText({ content: "Resposta" }), "Resposta");
   assert.equal(

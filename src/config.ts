@@ -59,10 +59,10 @@ export const appConfig = Object.freeze({
     process.env.VOICE_WAKE_BELL_SOUND ??
     "/usr/share/sounds/freedesktop/stereo/bell.oga",
   openClawCommand,
-  agentId: "voice",
+  agentId: "infra-monitor",
   sessionKey:
     process.env.OPENCLAW_SESSION_KEY ??
-    "agent:voice:explicit:openclaw-local-voice",
+    "agent:infra-monitor:explicit:openclaw-local-voice",
   commandWaitMs: 8_000,
   followUpWaitMs: 15_000,
   chatTimeoutMs: 90_000,

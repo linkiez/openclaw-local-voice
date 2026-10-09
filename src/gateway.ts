@@ -158,7 +158,7 @@ export async function askOpenClaw(
   command: string,
   gatewayCall: GatewayCall,
   sessionKey = appConfig.sessionKey,
-  agentId = appConfig.agentId,
+  agentId: string = appConfig.agentId,
   wait: (milliseconds: number) => Promise<void> = (milliseconds) =>
     new Promise((resolve) => setTimeout(resolve, milliseconds)),
 ): Promise<string> {
