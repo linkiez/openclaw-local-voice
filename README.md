@@ -20,7 +20,8 @@ texto falado.
 
 Os pesos são baixados para `~/.local/share/openclaw-voice/models/` e não são
 incluídos no repositório. O cache Whisper usa CPU quantizada; o worker Kokoro
-usa CUDA e a voz `pf_dora` com tom 8% mais agudo.
+usa CUDA (ou CPU quando a GPU está sem memória) e a voz `pf_dora` com tom 8%
+mais agudo.
 
 ## Instalação
 
@@ -74,6 +75,11 @@ systemctl --user enable --now openclaw-voice-assistant.service
 
 Habilite o linger para iniciar os serviços sem sessão aberta:
 `loginctl enable-linger`.
+
+Para atualizar uma instalação existente, use `npm run deploy` (compila, testa,
+copia para `~/.local/share/openclaw-local-voice` e reinicia o serviço). Com
+`npm run deploy -- --gateway` o plugin também é atualizado no Gateway; defina
+`OPENCLAW_GATEWAY_SSH` no ambiente ou em `deploy.env` (ignorado pelo Git).
 
 ## Testes
 

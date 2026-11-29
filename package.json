@@ -13,7 +13,8 @@
     "test": "npm run build && node --test dist/tests/*.test.js gateway/local-voice-outbound/sender.test.mjs",
     "start": "node dist/src/main.js",
     "models:download": "npm run build && node dist/src/models/download.js",
-    "tts": "node dist/src/tts-cli.js"
+    "tts": "node dist/src/tts-cli.js",
+    "deploy": "bash scripts/deploy.sh"
   },
   "dependencies": {
     "@huggingface/transformers": "3.8.1"
@@ -21,5 +22,8 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "typescript": "5.9.3"
+  },
+  "overrides": {
+    "sharp": "^0.35.6"
   }
 }
