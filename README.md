@@ -95,3 +95,11 @@ quando os caminhos padrão de Node ou do script no node de voz forem diferentes.
 Não versione tokens, arquivos `.env`, `openclaw.json`, áudio, caches ou pesos de
 modelos. O `.gitignore` cobre esses artefatos. Áudio e transcrições não são
 registrados em logs.
+
+## Licença
+
+Copyright © 2026 Fabio Moreno.
+
+Distribuído sob a licença
+[Creative Commons Atribuição-NãoComercial-CompartilhaIgual 4.0 Internacional](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.pt-br)
+(CC BY-NC-SA 4.0). O texto completo está em [`LICENSE`](LICENSE).

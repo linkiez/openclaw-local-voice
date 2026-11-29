@@ -2,6 +2,7 @@
   "name": "openclaw-local-voice-outbound",
   "version": "1.0.0",
   "private": true,
+  "license": "CC-BY-NC-SA-4.0",
   "type": "module",
   "openclaw": {
     "extensions": [
