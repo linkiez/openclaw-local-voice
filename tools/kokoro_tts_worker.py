@@ -46,8 +46,19 @@ def encode_audio(samples: np.ndarray, sample_rate: int) -> dict[str, str | int]:
     }
 
 
-def synthesize_text(kokoro: Kokoro, text: str) -> dict[str, str | int]:
+DEFAULT_SPEED = 0.95
+MIN_SPEED = 0.5
+MAX_SPEED = 1.5
+
+
+def synthesize_text(
+    kokoro: Kokoro, text: str, speed: float = DEFAULT_SPEED
+) -> dict[str, str | int]:
     """Synthesize one Portuguese reply with the existing Kokoro voice."""
+    if isinstance(speed, bool) or not isinstance(speed, (int, float)):
+        raise ValueError("Kokoro speech speed must be a number")
+    if not MIN_SPEED <= speed <= MAX_SPEED:
+        raise ValueError("Kokoro speech speed is outside the supported range")
     if not text.strip():
         raise ValueError("Kokoro received empty speech text")
     if len(text) > 1_400:
@@ -56,7 +67,7 @@ def synthesize_text(kokoro: Kokoro, text: str) -> dict[str, str | int]:
     samples, sample_rate = kokoro.create(
         text.strip(),
         voice=VOICE_NAME,
-        speed=0.95,
+        speed=float(speed),
         lang="pt-br",
     )
     return encode_audio(samples, sample_rate)
@@ -83,7 +94,8 @@ def handle_request(request: Any, kokoro: Kokoro | None) -> tuple[dict[str, str |
     if not isinstance(request, dict) or not isinstance(request.get("text"), str):
         raise ValueError("Invalid Kokoro worker request")
     model = kokoro if kokoro is not None else load_kokoro()
-    return synthesize_text(model, request["text"]), model
+    speed = request.get("speed", DEFAULT_SPEED)
+    return synthesize_text(model, request["text"], speed), model
 
 
 def main() -> int:

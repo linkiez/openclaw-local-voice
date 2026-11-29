@@ -1,22 +1,27 @@
-import { execFile, spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
-import {
-  isEnglishWakeCandidate,
-  spokenText,
-  stripWakePrefix,
-} from "./audio.js";
+import { parseAgentRoute } from "./agent-routing.js";
+import { isEnglishWakeCandidate, stripWakePrefix } from "./audio.js";
 import { captureUtterance, Microphone } from "./capture.js";
 import { appConfig } from "./config.js";
-import { createGatewayCall, askOpenClaw } from "./gateway.js";
+import { describeFailure } from "./diagnostics.js";
+import { askOpenClaw, createGatewayCall } from "./gateway.js";
 import { loadWhisper, transcribe } from "./inference.js";
+import { runLocalCommand, type VoiceState } from "./local-command-runner.js";
+import { parseLocalCommand } from "./local-commands.js";
+import { playLocalBell } from "./playback.js";
+import { deliverNextQueuedMessage } from "./proactive.js";
+import { Speaker } from "./speech.js";
 import { KokoroWorkerClient } from "./tts-worker-client.js";
 import { LocalVoiceInbox } from "./voice-inbox.js";
 
-const runFile = promisify(execFile);
+const MICROPHONE_NOTICE_FAILURES = 3;
+const MAX_RESTART_DELAY_MS = 30_000;
+const GATEWAY_CHECK_ATTEMPTS = 6;
+const GATEWAY_CHECK_INTERVAL_MS = 10_000;
+
 const logger = {
   info(message: string): void {
     console.error(`INFO ${message}`);
@@ -29,15 +34,18 @@ const logger = {
   },
 };
 
-async function playLocalBell(): Promise<void> {
-  try {
-    await runFile("paplay", [appConfig.wakeBellPath], {
-      timeout: 5_000,
-      maxBuffer: 64 * 1024,
-    });
-  } catch (error) {
-    throw new Error("Local bell playback failed", { cause: error });
-  }
+/** Devices and state shared by one running voice assistant. */
+interface VoiceSession {
+  microphone: Microphone;
+  speaker: Speaker;
+  inbox: LocalVoiceInbox;
+  state: VoiceState;
+}
+
+/** Agent and session that answer the current conversation. */
+interface AgentTarget {
+  agentId: string;
+  sessionKey: string;
 }
 
 async function playAudioCue(
@@ -54,194 +62,140 @@ async function playAudioCue(
   }
 }
 
-async function playPcm(pcm16: Buffer, sampleRate: number): Promise<void> {
-  await new Promise<void>((resolvePromise, rejectPromise) => {
-    const player = spawn(
-      "paplay",
-      [
-        "--raw",
-        "--format=s16le",
-        `--rate=${sampleRate}`,
-        "--channels=1",
-      ],
-      { stdio: ["pipe", "ignore", "ignore"] },
-    );
-    if (!player.stdin) {
-      player.kill();
-      rejectPromise(new Error("Local playback process has no audio input"));
-      return;
-    }
-    player.once("error", (error) => {
-      rejectPromise(new Error("Local audio playback could not start", {
-        cause: error,
-      }));
-    });
-    player.once("close", (code) => {
-      if (code === 0) {
-        resolvePromise();
-      } else {
-        rejectPromise(new Error("Local speech playback failed"));
-      }
-    });
-    player.stdin.once("error", (error) => {
-      rejectPromise(new Error("Could not send audio to the playback device", {
-        cause: error,
-      }));
-    });
-    player.stdin.end(pcm16);
-  });
-}
-
-async function speak(
+async function say(
+  session: VoiceSession,
   text: string,
-  ttsWorker: KokoroWorkerClient,
+  remember = false,
 ): Promise<boolean> {
-  const plainText = spokenText(text);
-  if (!plainText) {
-    return false;
+  await session.microphone.stop();
+  try {
+    return await session.speaker.speak(text, remember);
+  } finally {
+    await session.microphone.start();
   }
-  const audio = await ttsWorker.synthesize(plainText);
-  await playPcm(audio.pcm16, audio.sampleRate);
-  return true;
 }
 
-async function speakNextQueuedMessage(
-  microphone: Microphone,
-  ttsWorker: KokoroWorkerClient,
-  inbox: LocalVoiceInbox,
-): Promise<boolean> {
-  const message = await inbox.claimNext();
-  if (!message) {
-    return false;
+async function listen(
+  session: VoiceSession,
+  timeoutMs: number,
+  cueName?: string,
+): Promise<string> {
+  if (cueName) {
+    await playAudioCue(session.microphone, `${cueName} capture-start bell`);
   }
+  const audio = await captureUtterance(session.microphone, timeoutMs);
+  if (cueName) {
+    await playAudioCue(session.microphone, `${cueName} capture-complete bell`);
+  }
+  return audio
+    ? stripWakePrefix(await transcribe(await loadWhisper(), audio, "pt"))
+    : "";
+}
 
-  let microphoneStopped = false;
+async function askAgent(
+  session: VoiceSession,
+  command: string,
+  target: AgentTarget,
+): Promise<boolean> {
+  await session.microphone.stop();
   try {
-    await microphone.stop();
-    microphoneStopped = true;
-    if (await speak(message.text, ttsWorker)) {
-      logger.info("Proactive local voice message played");
-    } else {
-      logger.info("Discarded a queued message without speakable text");
-    }
-    await inbox.acknowledge(message.id);
+    const response = await askOpenClaw(
+      command,
+      createGatewayCall(),
+      target.sessionKey,
+      target.agentId,
+    );
+    await session.speaker.speak(response, true);
     return true;
   } catch (error) {
+    logger.error("Voice request failed; transcript and audio were not logged", error);
     try {
-      await inbox.release(message.id);
-    } catch (releaseError) {
-      throw new AggregateError(
-        [error, releaseError],
-        "Voice delivery failed and its queued message could not be restored",
-      );
+      await session.speaker.speak(describeFailure(error));
+    } catch (speechError) {
+      logger.error("Could not play the voice failure message", speechError);
     }
-    throw error;
+    return false;
   } finally {
-    if (microphoneStopped) {
-      await microphone.start();
-    }
+    await session.microphone.start();
   }
 }
 
-async function respond(
-  microphone: Microphone,
-  command: string,
-  ttsWorker: KokoroWorkerClient,
-): Promise<void> {
-  const gatewayCall = createGatewayCall();
+async function respond(session: VoiceSession, firstCommand: string): Promise<void> {
+  let command = firstCommand;
+  let target: AgentTarget = {
+    agentId: appConfig.agentId,
+    sessionKey: appConfig.sessionKey,
+  };
   while (command) {
-    await microphone.stop();
-    let requestSucceeded = false;
-    try {
-      const response = await askOpenClaw(command, gatewayCall);
-      await speak(response, ttsWorker);
-      requestSucceeded = true;
-    } catch (error) {
-      logger.error("Voice request failed; transcript and audio were not logged", error);
-      try {
-        await speak("Não consegui completar a solicitação agora.", ttsWorker);
-      } catch (speechError) {
-        logger.error("Could not play the voice failure message", speechError);
-      }
-    } finally {
-      await microphone.start();
-    }
-
-    if (!requestSucceeded) {
+    const localCommand = parseLocalCommand(command);
+    if (localCommand) {
+      logger.info("Local voice command handled without the Gateway");
+      await say(session, await runLocalCommand(localCommand, session));
       return;
     }
 
-    await playAudioCue(microphone, "Follow-up capture-start bell");
+    const route = parseAgentRoute(command, appConfig.agentAliases);
+    if (route) {
+      command = route.command;
+      target = {
+        agentId: route.agentId,
+        sessionKey: `agent:${route.agentId}:explicit:openclaw-local-voice`,
+      };
+      logger.info(`Voice request routed to agent ${route.agentId}`);
+    }
+    if (!(await askAgent(session, command, target))) {
+      return;
+    }
+
     logger.info(
       `Listening locally for a follow-up for up to ${
         appConfig.followUpWaitMs / 1_000
       } seconds`,
     );
-    const followUpAudio = await captureUtterance(
-      microphone,
-      appConfig.followUpWaitMs,
+    command = await listen(session, appConfig.followUpWaitMs, "Follow-up");
+    logger.info(
+      command
+        ? "Follow-up command captured locally; transcript is not logged"
+        : "No follow-up command recognized; waiting for wake phrase",
     );
-    await playAudioCue(microphone, "Follow-up capture-complete bell");
-    if (!followUpAudio) {
-      logger.info("Follow-up window ended without speech; waiting for wake phrase");
-      return;
-    }
-
-    command = stripWakePrefix(
-      await transcribe(await loadWhisper(), followUpAudio, "pt"),
-    );
-    if (!command) {
-      logger.info("No follow-up command recognized; waiting for wake phrase");
-      return;
-    }
-    logger.info("Follow-up command captured locally; transcript is not logged");
   }
 }
 
-async function handleWake(
-  microphone: Microphone,
-  pcm: Buffer,
-  ttsWorker: KokoroWorkerClient,
-): Promise<void> {
-  await playAudioCue(microphone, "Wake bell");
-  const model = await loadWhisper();
-  let command = stripWakePrefix(await transcribe(model, pcm, "pt"));
+async function handleWake(session: VoiceSession, pcm: Buffer): Promise<void> {
+  await playAudioCue(session.microphone, "Wake bell");
+  let command = stripWakePrefix(
+    await transcribe(await loadWhisper(), pcm, "pt"),
+  );
+  if (!command) {
+    await say(session, "Estou ouvindo.");
+    command = await listen(session, appConfig.commandWaitMs, "Command");
+  }
   if (command) {
-    await respond(microphone, command, ttsWorker);
-    return;
+    await respond(session, command);
+  } else {
+    await say(session, "Não consegui entender. Pode repetir?");
   }
+}
 
-  await microphone.stop();
-  try {
-    await speak("Estou ouvindo.", ttsWorker);
-  } finally {
-    await microphone.start();
-  }
-  await playAudioCue(microphone, "Capture-start bell");
-  const nextAudio = await captureUtterance(microphone, appConfig.commandWaitMs);
-  await playAudioCue(microphone, "Capture-complete bell");
-  if (!nextAudio) {
-    await microphone.stop();
+async function reportGatewayHealth(inbox: LocalVoiceInbox): Promise<void> {
+  const gatewayCall = createGatewayCall();
+  let failure: unknown;
+  for (let attempt = 0; attempt < GATEWAY_CHECK_ATTEMPTS; attempt += 1) {
     try {
-      await speak("Não ouvi o comando.", ttsWorker);
-    } finally {
-      await microphone.start();
+      await gatewayCall("chat.history", {
+        sessionKey: appConfig.sessionKey,
+        agentId: appConfig.agentId,
+        limit: 1,
+      });
+      logger.info("OpenClaw Gateway is reachable");
+      return;
+    } catch (error) {
+      failure = error;
+      await delay(GATEWAY_CHECK_INTERVAL_MS);
     }
-    return;
   }
-
-  command = stripWakePrefix(await transcribe(model, nextAudio, "pt"));
-  if (command) {
-    await respond(microphone, command, ttsWorker);
-    return;
-  }
-
-  await microphone.stop();
-  try {
-    await speak("Não consegui entender. Pode repetir?", ttsWorker);
-  } finally {
-    await microphone.start();
-  }
+  logger.error("OpenClaw Gateway is not usable", failure);
+  await inbox.enqueue(`Atenção. ${describeFailure(failure)}`);
 }
 
 /**
@@ -252,21 +206,55 @@ async function handleWake(
 export async function main(): Promise<void> {
   const microphone = new Microphone();
   const ttsWorker = new KokoroWorkerClient();
-  const inbox = new LocalVoiceInbox();
+  const session: VoiceSession = {
+    microphone,
+    speaker: new Speaker(ttsWorker),
+    inbox: new LocalVoiceInbox(),
+    state: { quietUntil: 0 },
+  };
   let model: Awaited<ReturnType<typeof loadWhisper>> | undefined;
   let stopping = false;
   let nextInboxCheckAt = 0;
+  let consecutiveFailures = 0;
   const stop = (): void => {
     stopping = true;
     void microphone.stop().catch((error: unknown) => {
       logger.error("Could not stop the microphone cleanly", error);
     });
   };
+  const deliverQueuedMessage = async (quietDurationMs: number): Promise<boolean> => {
+    const now = Date.now();
+    if (
+      quietDurationMs < 2_000 ||
+      now < nextInboxCheckAt ||
+      now < session.state.quietUntil
+    ) {
+      return false;
+    }
+    nextInboxCheckAt = now + 500;
+    try {
+      return await deliverNextQueuedMessage({
+        inbox: session.inbox,
+        microphone,
+        speak: (text) => session.speaker.speak(text),
+        playBell: playLocalBell,
+        listenForReply: (timeoutMs) => listen(session, timeoutMs),
+        log: (message) => logger.info(message),
+      });
+    } catch (error) {
+      nextInboxCheckAt = Date.now() + 30_000;
+      logger.error(
+        "Could not play a queued local voice message; it remains queued",
+        error,
+      );
+      return false;
+    }
+  };
 
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   try {
-    await inbox.recoverInterrupted();
+    await session.inbox.recoverInterrupted();
     void ttsWorker.warmUp().then(
       () => logger.info("Local Kokoro TTS is ready"),
       (error: unknown) => logger.error("Local Kokoro TTS warm-up failed", error),
@@ -279,29 +267,17 @@ export async function main(): Promise<void> {
     logger.info(
       "Listening locally for OpenClaw; audio and recognized text are not logged or uploaded",
     );
+    void reportGatewayHealth(session.inbox).catch((error: unknown) => {
+      logger.error("Could not report the Gateway health check", error);
+    });
     while (!stopping) {
       try {
         const pcm = await captureUtterance(
           microphone,
           undefined,
-          async (quietDurationMs) => {
-            const now = Date.now();
-            if (quietDurationMs < 2_000 || now < nextInboxCheckAt) {
-              return false;
-            }
-            nextInboxCheckAt = now + 500;
-            try {
-              return await speakNextQueuedMessage(microphone, ttsWorker, inbox);
-            } catch (error) {
-              nextInboxCheckAt = Date.now() + 30_000;
-              logger.error(
-                "Could not play a queued local voice message; it remains queued",
-                error,
-              );
-              return false;
-            }
-          },
+          deliverQueuedMessage,
         );
+        consecutiveFailures = 0;
         if (!pcm) {
           continue;
         }
@@ -311,15 +287,27 @@ export async function main(): Promise<void> {
           continue;
         }
         logger.info("OpenClaw wake phrase detected");
-        await handleWake(microphone, pcm, ttsWorker);
+        await handleWake(session, pcm);
       } catch (error) {
         if (stopping) {
           break;
         }
+        consecutiveFailures += 1;
         logger.error("Local voice recognition failed; audio was discarded", error);
         await microphone.stop();
-        await delay(500);
-        await microphone.start();
+        if (consecutiveFailures === MICROPHONE_NOTICE_FAILURES) {
+          await session.speaker
+            .speak("Atenção. O microfone parou de responder.")
+            .catch((speechError: unknown) => {
+              logger.error("Could not play the microphone failure notice", speechError);
+            });
+        }
+        await delay(
+          Math.min(MAX_RESTART_DELAY_MS, 500 * 2 ** (consecutiveFailures - 1)),
+        );
+        if (!stopping) {
+          await microphone.start();
+        }
       }
     }
   } finally {

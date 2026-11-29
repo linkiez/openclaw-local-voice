@@ -31,6 +31,20 @@ class KokoroWorkerTests(unittest.TestCase):
             ("Olá", {"voice": "pf_dora", "speed": 0.95, "lang": "pt-br"}),
         )
 
+    def test_synthesis_accepts_a_bounded_speed(self):
+        class KokoroStub:
+            def create(self, text, **options):
+                self.speed = options["speed"]
+                return np.array([0.25], dtype=np.float32), 24_000
+
+        kokoro = KokoroStub()
+        synthesize_text(kokoro, "Olá", 0.8)
+        self.assertEqual(kokoro.speed, 0.8)
+
+        for invalid in (0.1, 3, "fast", True):
+            with self.assertRaises(ValueError):
+                synthesize_text(kokoro, "Olá", invalid)
+
 
 if __name__ == "__main__":
     unittest.main()
