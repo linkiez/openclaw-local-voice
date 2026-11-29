@@ -7,8 +7,10 @@ Mantém mensagens proativas em uma fila privada no disco local até sua reprodu�
 ## Responsabilidades
 
 - Validar mensagens de até 1.000 caracteres e limitar a fila a 20 itens.
-- Reter mensagens agendadas (alarmes, lembretes) por até 24 horas, sem depender
-  de sessão aberta do agente.
+- Reter mensagens agendadas (alarmes, lembretes) por até 7 dias, por atraso ou
+  instante absoluto (`deliverAt`), sem depender de sessão aberta do agente.
+- Guardar a recorrência (`repeat`: diária ou dias úteis, com horário `HH:MM`) e o
+  agente de origem (`agentId`), usado para escolher a voz.
 - Guardar se a mensagem exige confirmação (`requireAck`) e quantas entregas
   ficaram sem resposta (`attempt`).
 - Listar e cancelar mensagens ainda não vencidas.
@@ -57,8 +59,8 @@ ordem de vencimento e o agendamento sobrevive a reinícios do serviço. Uma
 mensagem que venceu com o serviço parado é falada assim que ele volta.
 
 Mensagens vazias, acima do limite, atrasos negativos, fracionários ou acima de
-24 horas, IDs inválidos, payloads corrompidos e filas cheias são rejeitados
-explicitamente. Uma falha de síntese ou reprodução mantém
+7 dias, recorrência ou agente inválidos, IDs inválidos, payloads corrompidos e
+filas cheias são rejeitados explicitamente. Uma falha de síntese ou reprodução mantém
 o item disponível para nova tentativa.
 
 ## Exemplos

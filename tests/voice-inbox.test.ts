@@ -106,11 +106,11 @@ test("keeps a delayed message scheduled across a service restart", async () => {
   }, () => currentTime);
 });
 
-test("rejects delays that are negative, fractional, or longer than one day", async () => {
+test("rejects delays that are negative, fractional, or longer than seven days", async () => {
   await withInbox(async (inbox) => {
     await assert.rejects(inbox.enqueue("a", { delayMs: -1 }), /delay/);
     await assert.rejects(inbox.enqueue("a", { delayMs: 1.5 }), /delay/);
-    await assert.rejects(inbox.enqueue("a", { delayMs: 86_400_001 }), /delay/);
+    await assert.rejects(inbox.enqueue("a", { delayMs: 604_800_001 }), /delay/);
     assert.equal(await inbox.claimNext(), null);
   });
 });
@@ -153,4 +153,40 @@ test("lists and cancels only messages that are still scheduled", async () => {
     currentTime += 3_600_000;
     assert.equal(await inbox.claimNext(), null);
   }, () => currentTime);
+});
+
+test("keeps recurrence, agent, and absolute delivery time with the message", async () => {
+  let currentTime = 1_800_000_000_000;
+  await withInbox(async (inbox) => {
+    const id = await inbox.enqueue("Tomar remédio.", {
+      deliverAt: currentTime + 3_600_000,
+      repeat: { recurrence: "daily", clockTime: "08:00" },
+      agentId: "infra-monitor",
+    });
+
+    assert.deepEqual(
+      (await inbox.listScheduled()).map(({ deliverAt, recurrence }) => ({ deliverAt, recurrence })),
+      [{ deliverAt: currentTime + 3_600_000, recurrence: "daily" }],
+    );
+    currentTime += 3_600_000;
+    const claimed = await inbox.claimNext();
+    assert.equal(claimed?.id, id);
+    assert.deepEqual(claimed?.repeat, { recurrence: "daily", clockTime: "08:00" });
+    assert.equal(claimed?.agentId, "infra-monitor");
+    await inbox.acknowledge(id);
+  }, () => currentTime);
+});
+
+test("rejects invalid recurrence, agent, and far delivery times", async () => {
+  await withInbox(async (inbox) => {
+    await assert.rejects(
+      inbox.enqueue("a", { repeat: { recurrence: "hourly", clockTime: "08:00" } as never }),
+      /recurrence/,
+    );
+    await assert.rejects(inbox.enqueue("a", { agentId: "Bad Agent!" }), /agent ID/);
+    await assert.rejects(
+      inbox.enqueue("a", { deliverAt: Date.now() + 8 * 86_400_000 }),
+      /within 7 days/,
+    );
+  });
 });

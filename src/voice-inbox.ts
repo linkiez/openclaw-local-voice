@@ -10,12 +10,15 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { isRecurrence, parseClockTime, type Recurrence } from "./schedule.js";
+
 const MAX_MESSAGE_LENGTH = 1_000;
 const MAX_QUEUED_MESSAGES = 20;
 const TIMESTAMP_DIGITS = 13;
-/** Longest delay accepted for a scheduled voice message. */
-export const MAX_DELAY_MS = 24 * 60 * 60 * 1_000;
+/** Longest delay accepted for a scheduled voice message (7 days). */
+export const MAX_DELAY_MS = 7 * 24 * 60 * 60 * 1_000;
 const MESSAGE_ID_PATTERN = /^\d{13}-[0-9a-f-]{36}$/;
+const AGENT_ID_PATTERN = /^[a-z0-9-]{1,64}$/;
 
 const MAX_ATTEMPT = 100;
 
@@ -31,12 +34,22 @@ export interface VoiceInboxMessage {
   requireAck: boolean;
   /** Number of earlier deliveries that went unanswered. */
   attempt: number;
+  /** Recurrence and its local "HH:MM" time, when the message repeats. */
+  repeat?: { recurrence: Recurrence; clockTime: string };
+  /** Agent that queued the message, used to pick its voice. */
+  agentId?: string;
 }
 
 /** Delivery options for a queued voice message. */
 export interface EnqueueOptions {
   /** Milliseconds to wait before the message may be spoken. */
   delayMs?: number;
+  /** Absolute epoch milliseconds when the message becomes due; overrides delayMs. */
+  deliverAt?: number;
+  /** Recurrence to schedule again after each delivery. */
+  repeat?: { recurrence: Recurrence; clockTime: string };
+  /** Agent that queued the message. */
+  agentId?: string;
   /** Repeat the message until the user answers it. */
   requireAck?: boolean;
   /** Number of earlier unanswered deliveries of the same message. */
@@ -51,6 +64,20 @@ export interface ScheduledVoiceMessage {
   text: string;
   /** Epoch milliseconds when the message becomes due. */
   deliverAt: number;
+  /** Recurrence, when the message repeats. */
+  recurrence?: Recurrence;
+}
+
+function isRepeat(value: unknown): value is VoiceInboxMessage["repeat"] {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "recurrence" in value &&
+    isRecurrence(value.recurrence) &&
+    "clockTime" in value &&
+    typeof value.clockTime === "string" &&
+    parseClockTime(value.clockTime) !== null
+  );
 }
 
 function deliveryTime(id: string): number {
@@ -87,7 +114,10 @@ function isStoredMessage(
     (!("attempt" in value) ||
       (Number.isInteger(value.attempt) &&
         (value.attempt as number) >= 0 &&
-        (value.attempt as number) <= MAX_ATTEMPT))
+        (value.attempt as number) <= MAX_ATTEMPT)) &&
+    (!("repeat" in value) || isRepeat(value.repeat)) &&
+    (!("agentId" in value) ||
+      (typeof value.agentId === "string" && AGENT_ID_PATTERN.test(value.agentId)))
   );
 }
 
@@ -140,7 +170,8 @@ export class LocalVoiceInbox {
    * ```
    */
   async enqueue(text: string, options: EnqueueOptions = {}): Promise<string> {
-    const { delayMs = 0, requireAck = false, attempt = 0 } = options;
+    const { delayMs = 0, requireAck = false, attempt = 0, repeat, agentId } =
+      options;
     const trimmedText = text.trim();
     if (!trimmedText) {
       throw new Error("Voice message must not be empty");
@@ -149,7 +180,22 @@ export class LocalVoiceInbox {
       throw new Error("Voice message exceeds 1000 characters");
     }
     if (!Number.isInteger(delayMs) || delayMs < 0 || delayMs > MAX_DELAY_MS) {
-      throw new Error("Voice message delay must be between 0 and 24 hours");
+      throw new Error("Voice message delay must be between 0 and 7 days");
+    }
+    const createdAt = this.now();
+    const dueAt = options.deliverAt ?? createdAt + delayMs;
+    if (
+      !Number.isInteger(dueAt) ||
+      dueAt < createdAt - MAX_DELAY_MS ||
+      dueAt > createdAt + MAX_DELAY_MS
+    ) {
+      throw new Error("Voice message delivery time must be within 7 days");
+    }
+    if (repeat !== undefined && !isRepeat(repeat)) {
+      throw new Error("Voice message recurrence was invalid");
+    }
+    if (agentId !== undefined && !AGENT_ID_PATTERN.test(agentId)) {
+      throw new Error("Voice message agent ID was invalid");
     }
     if (!Number.isInteger(attempt) || attempt < 0 || attempt > MAX_ATTEMPT) {
       throw new Error("Voice message attempt count was invalid");
@@ -163,8 +209,7 @@ export class LocalVoiceInbox {
       throw new Error("Local voice message queue is full");
     }
 
-    const createdAt = this.now();
-    const deliverAt = (createdAt + delayMs)
+    const deliverAt = dueAt
       .toString()
       .padStart(TIMESTAMP_DIGITS, "0");
     const id = `${deliverAt}-${randomUUID()}`;
@@ -174,6 +219,8 @@ export class LocalVoiceInbox {
       createdAt,
       requireAck,
       attempt,
+      ...(repeat ? { repeat } : {}),
+      ...(agentId ? { agentId } : {}),
     };
     const temporaryPath = join(this.pendingDirectory, `.${id}.tmp`);
     const pendingPath = join(this.pendingDirectory, `${id}.json`);
@@ -258,6 +305,8 @@ export class LocalVoiceInbox {
           createdAt: message.createdAt,
           requireAck: message.requireAck ?? false,
           attempt: message.attempt ?? 0,
+          ...(message.repeat ? { repeat: message.repeat } : {}),
+          ...(message.agentId ? { agentId: message.agentId } : {}),
         };
       } catch (error) {
         try {
@@ -322,7 +371,12 @@ export class LocalVoiceInbox {
       if (!isStoredMessage(message, id)) {
         throw new Error("Local voice queue message was invalid");
       }
-      scheduled.push({ id, text: message.text, deliverAt: deliveryTime(id) });
+      scheduled.push({
+        id,
+        text: message.text,
+        deliverAt: deliveryTime(id),
+        ...(message.repeat ? { recurrence: message.repeat.recurrence } : {}),
+      });
     }
     return scheduled;
   }

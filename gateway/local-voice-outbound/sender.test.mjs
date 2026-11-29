@@ -74,8 +74,28 @@ test("rejects an invalid delivery delay before contacting the node", async () =>
   });
 
   await assert.rejects(send("hello", undefined, { delaySeconds: -5 }), /delay/);
-  await assert.rejects(send("hello", undefined, { delaySeconds: 86_401 }), /delay/);
+  await assert.rejects(send("hello", undefined, { delaySeconds: 604_801 }), /delay/);
   await assert.rejects(send("hello", undefined, { delaySeconds: 1.5 }), /delay/);
   await assert.rejects(send("hello", undefined, { requireAck: "yes" }), /requireAck/);
   assert.equal(called, false);
+});
+
+test("forwards a clock time, recurrence, and calling agent", async () => {
+  let input;
+  const send = createVoiceSender({
+    target: "linkiez@192.168.3.2",
+    runCommand: async (_target, payload) => {
+      input = payload;
+      return '{"id":"message-1"}';
+    },
+  });
+
+  await send("Bom dia!", undefined, { at: "08:00", repeat: "weekdays", agentId: "main" });
+  assert.equal(
+    input,
+    '{"text":"Bom dia!","at":"08:00","repeat":"weekdays","agentId":"main"}\n',
+  );
+  await assert.rejects(send("a", undefined, { at: "8h" }), /HH:MM/);
+  await assert.rejects(send("a", undefined, { repeat: "daily" }), /with a time/);
+  await assert.rejects(send("a", undefined, { agentId: "Bad Agent" }), /agentId/);
 });
