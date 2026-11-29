@@ -32,15 +32,18 @@ export function askOpenClaw(
 
 ## Fluxo principal
 
-Lê histórico → rejeita sessão ocupada → envia `chat.send` com chave de
+Lê histórico → rejeita sessão ocupada → restaura a sessão com `sessions.patch`
+se o Gateway a arquivou por inatividade → envia `chat.send` com chave de
 idempotência → consulta `chat.history` a cada 100 ms até a resposta final. Sem
 substituições explícitas, usa o agente `infra-monitor` e a sessão persistente
 `agent:infra-monitor:explicit:openclaw-local-voice`.
 
 ## Tratamento de erros e casos-limite
 
-Rejeita JSON incompleto, sessão ativa, falta de `runId` ou timeout. A transcrição
-não é incluída em logs.
+Falhas da CLI incluem no erro o motivo informado pelo Gateway (até 200
+caracteres), sem os parâmetros da chamada. Rejeita JSON incompleto, sessão
+ativa, sessão arquivada sem `sessionId`, falta de `runId` ou timeout. A
+transcrição não é incluída em logs.
 
 ## Exemplos
 

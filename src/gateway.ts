@@ -25,6 +25,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const FAILURE_REASON_PATTERN = /^Gateway call failed: (.+)$/m;
+const MAX_FAILURE_REASON_LENGTH = 200;
+
+/**
+ * Builds the error message for a failed OpenClaw CLI call.
+ *
+ * Only the CLI's own failure line is used, so the request parameters, which
+ * carry the transcribed speech, never reach the logs.
+ *
+ * @param stderr - Standard error output of the failed CLI process.
+ * @returns A message with the bounded Gateway failure reason when available.
+ * @example
+ * ```typescript
+ * gatewayFailureMessage("Gateway call failed: unauthorized: token mismatch");
+ * // "OpenClaw Gateway command failed: unauthorized: token mismatch"
+ * ```
+ */
+export function gatewayFailureMessage(stderr: string): string {
+  const reason = FAILURE_REASON_PATTERN.exec(stderr)?.[1]
+    ?.trim()
+    .slice(0, MAX_FAILURE_REASON_LENGTH);
+  return reason
+    ? `OpenClaw Gateway command failed: ${reason}`
+    : "OpenClaw Gateway command failed";
+}
+
 function runOpenClawCommand(
   executable: string,
   args: string[],
@@ -35,9 +61,9 @@ function runOpenClawCommand(
       executable,
       args,
       { encoding: "utf8", maxBuffer: 2 * 1024 * 1024, timeout: timeoutMs },
-      (error, stdout) => {
+      (error, stdout, stderr) => {
         if (error) {
-          reject(new Error("OpenClaw Gateway command failed", { cause: error }));
+          reject(new Error(gatewayFailureMessage(stderr), { cause: error }));
           return;
         }
         resolve(stdout);
@@ -146,13 +172,17 @@ function validHistory(
 /**
  * Sends a transcribed voice command and waits for its final assistant reply.
  *
+ * The Gateway archives sessions left idle past its retention period and then
+ * rejects new turns, so an archived voice session is restored before sending.
+ *
  * @param command - User speech recognized locally.
  * @param gatewayCall - Function used to invoke OpenClaw Gateway methods.
  * @param sessionKey - Persistent conversation session key.
  * @param agentId - OpenClaw agent ID.
  * @param wait - Injectable poll delay.
  * @returns The assistant reply text.
- * @throws {Error} If the Gateway request fails or does not finish in time.
+ * @throws {Error} If the Gateway request fails, an archived session cannot be
+ * restored, or the run does not finish in time.
  */
 export async function askOpenClaw(
   command: string,
@@ -165,13 +195,29 @@ export async function askOpenClaw(
   const prompt =
     "Você é o assistente de voz local do OpenClaw. " +
     "O reconhecimento foi feito localmente. Responda em português brasileiro, " +
-    `com concisão. A mensagem transcrita do usuário é:\n${command}`;
+    "com concisão. Para alarmes, timers, lembretes e avisos falados, use a tool " +
+    "speak_to_local_voice (delaySeconds para agendar, requireAck para exigir " +
+    `confirmação). A mensagem transcrita do usuário é:\n${command}`;
   const historyParams = { sessionKey, agentId, limit: 20 };
   const initial = validHistory(
     await gatewayCall("chat.history", historyParams),
   );
   if (initial.sessionInfo.hasActiveRun === true) {
     throw new Error("OpenClaw voice chat already has an active run");
+  }
+  if (initial.sessionInfo.archived === true) {
+    const expectedSessionId = initial.sessionInfo.sessionId;
+    if (typeof expectedSessionId !== "string" || !expectedSessionId) {
+      throw new Error(
+        "OpenClaw voice session is archived and did not report a session ID",
+      );
+    }
+    await gatewayCall("sessions.patch", {
+      key: sessionKey,
+      agentId,
+      archived: false,
+      expectedSessionId,
+    });
   }
   const previousMessages = new Set(initial.messages.map(messageIdentity));
   const acknowledgement = await gatewayCall("chat.send", {

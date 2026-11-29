@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   createGatewayCall,
   extractChatMessageText,
+  gatewayFailureMessage,
   type GatewayCall,
   askOpenClaw,
 } from "../src/gateway.js";
@@ -82,6 +83,7 @@ test("sends a voice turn into the persistent session and returns its final reply
     "agent:voice:explicit:openclaw-local-voice",
   );
   assert.match(String(callOrder[1]?.params.message), /Que horas são\?/);
+  assert.match(String(callOrder[1]?.params.message), /speak_to_local_voice/);
 });
 
 test("routes default local voice turns through the infra-monitor session", async () => {
@@ -138,5 +140,88 @@ test("extracts text from string and structured Gateway message content", () => {
       ],
     }),
     "Resposta final",
+  );
+});
+
+test("restores an archived voice session before sending the turn", async () => {
+  const callOrder: Array<{ method: string; params: Record<string, unknown> }> = [];
+  let historyCount = 0;
+  const gatewayCall: GatewayCall = async (method, params) => {
+    callOrder.push({ method, params });
+    if (method === "sessions.patch") {
+      return { ok: true };
+    }
+    if (method === "chat.send") {
+      return { runId: "run-1", status: "started" };
+    }
+    historyCount += 1;
+    return historyCount === 1
+      ? {
+          messages: [],
+          sessionInfo: {
+            hasActiveRun: false,
+            activeRunIds: [],
+            archived: true,
+            sessionId: "session-1",
+          },
+        }
+      : {
+          messages: [{ role: "assistant", content: "De volta.", timestamp: 1 }],
+          sessionInfo: { hasActiveRun: false, activeRunIds: [], archived: false },
+        };
+  };
+
+  const response = await askOpenClaw(
+    "Olá",
+    gatewayCall,
+    "voice-session",
+    "voice",
+    async () => undefined,
+  );
+
+  assert.equal(response, "De volta.");
+  assert.deepEqual(
+    callOrder.map(({ method }) => method),
+    ["chat.history", "sessions.patch", "chat.send", "chat.history"],
+  );
+  assert.deepEqual(callOrder[1]?.params, {
+    key: "voice-session",
+    agentId: "voice",
+    archived: false,
+    expectedSessionId: "session-1",
+  });
+});
+
+test("fails clearly when an archived session cannot be identified", async () => {
+  const methods: string[] = [];
+  const gatewayCall: GatewayCall = async (method) => {
+    methods.push(method);
+    return {
+      messages: [],
+      sessionInfo: { hasActiveRun: false, activeRunIds: [], archived: true },
+    };
+  };
+
+  await assert.rejects(
+    askOpenClaw("Olá", gatewayCall, "voice-session", "voice", async () => undefined),
+    /archived.*session ID/,
+  );
+  assert.deepEqual(methods, ["chat.history"]);
+});
+
+test("reports the Gateway failure reason without echoing the request", () => {
+  const stderr =
+    "gateway connect failed: GatewayClientRequestError: unauthorized\n" +
+    "Gateway call failed: GatewayTransportError: gateway closed (1008): unauthorized: gateway token mismatch\n" +
+    "Gateway target: ws://127.0.0.1:18790\n";
+
+  assert.equal(
+    gatewayFailureMessage(stderr),
+    "OpenClaw Gateway command failed: GatewayTransportError: gateway closed (1008): unauthorized: gateway token mismatch",
+  );
+  assert.equal(gatewayFailureMessage(""), "OpenClaw Gateway command failed");
+  assert.equal(
+    gatewayFailureMessage(`Gateway call failed: ${"x".repeat(500)}`).length,
+    "OpenClaw Gateway command failed: ".length + 200,
   );
 });
