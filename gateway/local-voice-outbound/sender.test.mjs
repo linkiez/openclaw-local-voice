@@ -42,3 +42,40 @@ test("rejects a malformed remote queue acknowledgement", async () => {
 
   await assert.rejects(send("hello"), /invalid queue acknowledgement/);
 });
+
+test("forwards a delivery delay to the voice node", async () => {
+  let input;
+  const send = createVoiceSender({
+    target: "linkiez@192.168.3.2",
+    runCommand: async (_target, payload) => {
+      input = payload;
+      return '{"id":"message-1"}';
+    },
+  });
+
+  assert.equal(
+    await send("Seu alarme tocou.", undefined, { delaySeconds: 600, requireAck: true }),
+    "message-1",
+  );
+  assert.equal(
+    input,
+    '{"text":"Seu alarme tocou.","delaySeconds":600,"requireAck":true}\n',
+  );
+});
+
+test("rejects an invalid delivery delay before contacting the node", async () => {
+  let called = false;
+  const send = createVoiceSender({
+    target: "linkiez@192.168.3.2",
+    runCommand: async () => {
+      called = true;
+      return '{"id":"message-1"}';
+    },
+  });
+
+  await assert.rejects(send("hello", undefined, { delaySeconds: -5 }), /delay/);
+  await assert.rejects(send("hello", undefined, { delaySeconds: 86_401 }), /delay/);
+  await assert.rejects(send("hello", undefined, { delaySeconds: 1.5 }), /delay/);
+  await assert.rejects(send("hello", undefined, { requireAck: "yes" }), /requireAck/);
+  assert.equal(called, false);
+});

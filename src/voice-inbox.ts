@@ -12,12 +12,49 @@ import { join } from "node:path";
 
 const MAX_MESSAGE_LENGTH = 1_000;
 const MAX_QUEUED_MESSAGES = 20;
+const TIMESTAMP_DIGITS = 13;
+/** Longest delay accepted for a scheduled voice message. */
+export const MAX_DELAY_MS = 24 * 60 * 60 * 1_000;
 const MESSAGE_ID_PATTERN = /^\d{13}-[0-9a-f-]{36}$/;
 
-interface VoiceInboxMessage {
+const MAX_ATTEMPT = 100;
+
+/** One proactive message claimed from the local voice queue. */
+export interface VoiceInboxMessage {
+  /** Queue identifier, prefixed with the delivery time. */
   id: string;
+  /** Text to speak. */
   text: string;
+  /** Epoch milliseconds when the message was queued. */
   createdAt: number;
+  /** Whether the assistant must repeat it until the user answers. */
+  requireAck: boolean;
+  /** Number of earlier deliveries that went unanswered. */
+  attempt: number;
+}
+
+/** Delivery options for a queued voice message. */
+export interface EnqueueOptions {
+  /** Milliseconds to wait before the message may be spoken. */
+  delayMs?: number;
+  /** Repeat the message until the user answers it. */
+  requireAck?: boolean;
+  /** Number of earlier unanswered deliveries of the same message. */
+  attempt?: number;
+}
+
+/** A queued message that is not due yet. */
+export interface ScheduledVoiceMessage {
+  /** Queue identifier. */
+  id: string;
+  /** Text that will be spoken. */
+  text: string;
+  /** Epoch milliseconds when the message becomes due. */
+  deliverAt: number;
+}
+
+function deliveryTime(id: string): number {
+  return Number(id.slice(0, TIMESTAMP_DIGITS));
 }
 
 function isMissingFileError(error: unknown): boolean {
@@ -29,10 +66,11 @@ function isMissingFileError(error: unknown): boolean {
   );
 }
 
-function isVoiceInboxMessage(
+function isStoredMessage(
   value: unknown,
   expectedId: string,
-): value is VoiceInboxMessage {
+): value is Pick<VoiceInboxMessage, "id" | "text" | "createdAt"> &
+  Partial<VoiceInboxMessage> {
   return (
     typeof value === "object" &&
     value !== null &&
@@ -44,30 +82,42 @@ function isVoiceInboxMessage(
     value.text.length <= MAX_MESSAGE_LENGTH &&
     "createdAt" in value &&
     typeof value.createdAt === "number" &&
-    Number.isFinite(value.createdAt)
+    Number.isFinite(value.createdAt) &&
+    (!("requireAck" in value) || typeof value.requireAck === "boolean") &&
+    (!("attempt" in value) ||
+      (Number.isInteger(value.attempt) &&
+        (value.attempt as number) >= 0 &&
+        (value.attempt as number) <= MAX_ATTEMPT))
   );
 }
 
 /**
  * Stores proactive messages locally until the voice assistant speaks them.
+ *
+ * Each identifier starts with the delivery time, so the sorted queue is ordered
+ * by when a message becomes due and scheduled messages survive restarts.
  */
 export class LocalVoiceInbox {
   readonly directory: string;
   private readonly pendingDirectory: string;
   private readonly processingDirectory: string;
+  private readonly now: () => number;
 
   /**
    * Creates a queue rooted in the user's private application state directory.
    *
    * @param directory - Optional directory override for isolated tests.
+   * @param now - Optional clock override for deterministic tests.
    */
   constructor(
     directory = join(
       homedir(),
       ".local/state/openclaw-local-voice/inbox",
     ),
+    now: () => number = Date.now,
   ) {
     this.directory = directory;
+    this.now = now;
     this.pendingDirectory = join(directory, "pending");
     this.processingDirectory = join(directory, "processing");
   }
@@ -76,16 +126,33 @@ export class LocalVoiceInbox {
    * Adds one bounded message to the persistent FIFO queue.
    *
    * @param text - Message to speak locally.
+   * @param options - Delay, acknowledgement request, and attempt count.
    * @returns The queued message identifier.
-   * @throws {Error} When the message is empty, too long, or the queue is full.
+   * @throws {Error} When the message is empty or too long, the delay is not a
+   * whole number of milliseconds up to 24 hours, the attempt count is invalid,
+   * or the queue is full.
+   * @example
+   * ```typescript
+   * await inbox.enqueue("Seu alarme de dez minutos tocou.", {
+   *   delayMs: 600_000,
+   *   requireAck: true,
+   * });
+   * ```
    */
-  async enqueue(text: string): Promise<string> {
+  async enqueue(text: string, options: EnqueueOptions = {}): Promise<string> {
+    const { delayMs = 0, requireAck = false, attempt = 0 } = options;
     const trimmedText = text.trim();
     if (!trimmedText) {
       throw new Error("Voice message must not be empty");
     }
     if (trimmedText.length > MAX_MESSAGE_LENGTH) {
       throw new Error("Voice message exceeds 1000 characters");
+    }
+    if (!Number.isInteger(delayMs) || delayMs < 0 || delayMs > MAX_DELAY_MS) {
+      throw new Error("Voice message delay must be between 0 and 24 hours");
+    }
+    if (!Number.isInteger(attempt) || attempt < 0 || attempt > MAX_ATTEMPT) {
+      throw new Error("Voice message attempt count was invalid");
     }
 
     await this.ensureDirectories();
@@ -96,11 +163,17 @@ export class LocalVoiceInbox {
       throw new Error("Local voice message queue is full");
     }
 
-    const id = `${Date.now().toString().padStart(13, "0")}-${randomUUID()}`;
+    const createdAt = this.now();
+    const deliverAt = (createdAt + delayMs)
+      .toString()
+      .padStart(TIMESTAMP_DIGITS, "0");
+    const id = `${deliverAt}-${randomUUID()}`;
     const message: VoiceInboxMessage = {
       id,
       text: trimmedText,
-      createdAt: Date.now(),
+      createdAt,
+      requireAck,
+      attempt,
     };
     const temporaryPath = join(this.pendingDirectory, `.${id}.tmp`);
     const pendingPath = join(this.pendingDirectory, `${id}.json`);
@@ -136,9 +209,9 @@ export class LocalVoiceInbox {
   }
 
   /**
-   * Atomically claims the oldest pending message for one playback attempt.
+   * Atomically claims the earliest due message for one playback attempt.
    *
-   * @returns The claimed message, or null when the queue is empty.
+   * @returns The claimed message, or null when no message is due yet.
    */
   async claimNext(): Promise<VoiceInboxMessage | null> {
     await this.ensureDirectories();
@@ -147,6 +220,9 @@ export class LocalVoiceInbox {
       const id = filename.slice(0, -".json".length);
       if (!MESSAGE_ID_PATTERN.test(id)) {
         throw new Error("Local voice pending queue contains an invalid filename");
+      }
+      if (deliveryTime(id) > this.now()) {
+        return null;
       }
       try {
         await rename(
@@ -173,10 +249,16 @@ export class LocalVoiceInbox {
             cause: error,
           });
         }
-        if (!isVoiceInboxMessage(message, id)) {
+        if (!isStoredMessage(message, id)) {
           throw new Error("Local voice queue message was invalid");
         }
-        return message;
+        return {
+          id: message.id,
+          text: message.text,
+          createdAt: message.createdAt,
+          requireAck: message.requireAck ?? false,
+          attempt: message.attempt ?? 0,
+        };
       } catch (error) {
         try {
           await this.release(id);
@@ -213,6 +295,59 @@ export class LocalVoiceInbox {
       join(this.processingDirectory, `${id}.json`),
       join(this.pendingDirectory, `${id}.json`),
     );
+  }
+
+  /**
+   * Lists pending messages that are not due yet, earliest first.
+   *
+   * @returns Scheduled messages with their delivery times.
+   */
+  async listScheduled(): Promise<ScheduledVoiceMessage[]> {
+    const scheduled: ScheduledVoiceMessage[] = [];
+    for (const filename of await this.scheduledFilenames()) {
+      const id = filename.slice(0, -".json".length);
+      let message: unknown;
+      try {
+        message = JSON.parse(
+          await readFile(join(this.pendingDirectory, filename), "utf8"),
+        );
+      } catch (error) {
+        if (isMissingFileError(error)) {
+          continue;
+        }
+        throw new Error("Local voice queue message could not be read", {
+          cause: error,
+        });
+      }
+      if (!isStoredMessage(message, id)) {
+        throw new Error("Local voice queue message was invalid");
+      }
+      scheduled.push({ id, text: message.text, deliverAt: deliveryTime(id) });
+    }
+    return scheduled;
+  }
+
+  /**
+   * Removes every pending message that is not due yet.
+   *
+   * @returns Number of cancelled messages.
+   */
+  async cancelScheduled(): Promise<number> {
+    const filenames = await this.scheduledFilenames();
+    for (const filename of filenames) {
+      await rm(join(this.pendingDirectory, filename), { force: true });
+    }
+    return filenames.length;
+  }
+
+  private async scheduledFilenames(): Promise<string[]> {
+    const now = this.now();
+    return (await this.listMessages(this.pendingDirectory))
+      .filter((filename) => {
+        const id = filename.slice(0, -".json".length);
+        return MESSAGE_ID_PATTERN.test(id) && deliveryTime(id) > now;
+      })
+      .sort();
   }
 
   private async ensureDirectories(): Promise<void> {

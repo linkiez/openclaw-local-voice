@@ -8,10 +8,11 @@ import { LocalVoiceInbox } from "../src/voice-inbox.js";
 
 async function withInbox(
   action: (inbox: LocalVoiceInbox) => Promise<void>,
+  now?: () => number,
 ): Promise<void> {
   const directory = await mkdtemp(join(tmpdir(), "openclaw-voice-inbox-"));
   try {
-    await action(new LocalVoiceInbox(directory));
+    await action(new LocalVoiceInbox(directory, now));
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -54,4 +55,102 @@ test("rejects blank and oversized messages before queueing", async () => {
     await assert.rejects(inbox.enqueue("a".repeat(1_001)), /exceeds 1000 characters/);
     assert.equal(await inbox.claimNext(), null);
   });
+});
+
+test("holds a delayed message until its delivery time", async () => {
+  let currentTime = 1_800_000_000_000;
+  await withInbox(async (inbox) => {
+    const id = await inbox.enqueue("Alarme de dez minutos.", { delayMs: 600_000 });
+
+    assert.equal(await inbox.claimNext(), null);
+    currentTime += 599_999;
+    assert.equal(await inbox.claimNext(), null);
+    currentTime += 1;
+
+    const claimed = await inbox.claimNext();
+    assert.equal(claimed?.id, id);
+    assert.equal(claimed?.text, "Alarme de dez minutos.");
+    await inbox.acknowledge(id);
+  }, () => currentTime);
+});
+
+test("delivers an immediate message while an earlier one is still delayed", async () => {
+  let currentTime = 1_800_000_000_000;
+  await withInbox(async (inbox) => {
+    const delayedId = await inbox.enqueue("Mais tarde.", { delayMs: 60_000 });
+    currentTime += 1_000;
+    const immediateId = await inbox.enqueue("Agora.");
+
+    assert.equal((await inbox.claimNext())?.id, immediateId);
+    await inbox.acknowledge(immediateId);
+    assert.equal(await inbox.claimNext(), null);
+
+    currentTime += 59_000;
+    assert.equal((await inbox.claimNext())?.id, delayedId);
+    await inbox.acknowledge(delayedId);
+  }, () => currentTime);
+});
+
+test("keeps a delayed message scheduled across a service restart", async () => {
+  let currentTime = 1_800_000_000_000;
+  await withInbox(async (inbox) => {
+    const id = await inbox.enqueue("Alarme persistente.", { delayMs: 60_000 });
+
+    const restartedInbox = new LocalVoiceInbox(inbox.directory, () => currentTime);
+    await restartedInbox.recoverInterrupted();
+    assert.equal(await restartedInbox.claimNext(), null);
+
+    currentTime += 60_000;
+    assert.equal((await restartedInbox.claimNext())?.id, id);
+    await restartedInbox.acknowledge(id);
+  }, () => currentTime);
+});
+
+test("rejects delays that are negative, fractional, or longer than one day", async () => {
+  await withInbox(async (inbox) => {
+    await assert.rejects(inbox.enqueue("a", { delayMs: -1 }), /delay/);
+    await assert.rejects(inbox.enqueue("a", { delayMs: 1.5 }), /delay/);
+    await assert.rejects(inbox.enqueue("a", { delayMs: 86_400_001 }), /delay/);
+    assert.equal(await inbox.claimNext(), null);
+  });
+});
+
+test("keeps the acknowledgement request and attempt count with the message", async () => {
+  await withInbox(async (inbox) => {
+    const plainId = await inbox.enqueue("Aviso simples.");
+    const plain = await inbox.claimNext();
+    assert.equal(plain?.requireAck, false);
+    assert.equal(plain?.attempt, 0);
+    await inbox.acknowledge(plainId);
+
+    const id = await inbox.enqueue("Alarme.", { requireAck: true, attempt: 2 });
+    const claimed = await inbox.claimNext();
+    assert.equal(claimed?.requireAck, true);
+    assert.equal(claimed?.attempt, 2);
+    await inbox.acknowledge(id);
+  });
+});
+
+test("lists and cancels only messages that are still scheduled", async () => {
+  let currentTime = 1_800_000_000_000;
+  await withInbox(async (inbox) => {
+    const dueId = await inbox.enqueue("Agora.");
+    await inbox.enqueue("Em dez minutos.", { delayMs: 600_000 });
+    await inbox.enqueue("Em uma hora.", { delayMs: 3_600_000 });
+
+    assert.deepEqual(
+      (await inbox.listScheduled()).map(({ text, deliverAt }) => ({ text, deliverAt })),
+      [
+        { text: "Em dez minutos.", deliverAt: currentTime + 600_000 },
+        { text: "Em uma hora.", deliverAt: currentTime + 3_600_000 },
+      ],
+    );
+
+    assert.equal(await inbox.cancelScheduled(), 2);
+    assert.deepEqual(await inbox.listScheduled(), []);
+    assert.equal((await inbox.claimNext())?.id, dueId);
+    await inbox.acknowledge(dueId);
+    currentTime += 3_600_000;
+    assert.equal(await inbox.claimNext(), null);
+  }, () => currentTime);
 });

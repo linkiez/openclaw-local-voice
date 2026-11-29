@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 
 const MAX_MESSAGE_LENGTH = 1_000;
+const MAX_DELAY_SECONDS = 24 * 60 * 60;
 const MAX_OUTPUT_BYTES = 4_096;
 const COMMAND_TIMEOUT_MS = 15_000;
 const REMOTE_COMMAND =
@@ -96,13 +97,15 @@ function runRemote(target, input, signal) {
  * Creates a bounded sender for the persistent queue on the voice node.
  *
  * @param options - SSH target and injectable process runner.
- * @returns A function that queues one local voice message.
+ * @returns A function that queues one local voice message. Its options may
+ * hold the message on the voice node for `delaySeconds` and, with `requireAck`,
+ * make the node repeat it until the user answers.
  */
 export function createVoiceSender({
   target = process.env.OPENCLAW_VOICE_NODE ?? "linkiez@192.168.3.2",
   runCommand = runRemote,
 } = {}) {
-  return async (text, signal) => {
+  return async (text, signal, { delaySeconds = 0, requireAck = false } = {}) => {
     validateTarget(target);
     if (typeof text !== "string" || !text.trim()) {
       throw new Error("Local voice message must not be empty");
@@ -110,7 +113,22 @@ export function createVoiceSender({
     if (text.trim().length > MAX_MESSAGE_LENGTH) {
       throw new Error("Local voice message exceeds 1000 characters");
     }
-    const input = `${JSON.stringify({ text: text.trim() })}\n`;
+    if (
+      !Number.isInteger(delaySeconds) ||
+      delaySeconds < 0 ||
+      delaySeconds > MAX_DELAY_SECONDS
+    ) {
+      throw new Error("Local voice delay must be between 0 and 86400 seconds");
+    }
+    if (typeof requireAck !== "boolean") {
+      throw new Error("Local voice requireAck must be a boolean");
+    }
+    const request = {
+      text: text.trim(),
+      ...(delaySeconds > 0 ? { delaySeconds } : {}),
+      ...(requireAck ? { requireAck } : {}),
+    };
+    const input = `${JSON.stringify(request)}\n`;
     const output = await runCommand(target, input, signal);
     let acknowledgement;
     try {
