@@ -24,17 +24,19 @@ usa CUDA e a voz `pf_dora`.
 
 ## Instalação
 
-Clone em `~/.local/share/openclaw-voice`, compile o runtime e instale as
-dependências Python necessárias somente para Kokoro:
+Clone em `~/.local/share/openclaw-local-voice` (caminho usado pelo serviço e
+pelo plugin do Gateway), compile o runtime e instale em
+`~/.local/share/openclaw-voice` as dependências Python necessárias somente para
+Kokoro:
 
 ```bash
 git clone https://github.com/linkiez/openclaw-local-voice.git \
-  ~/.local/share/openclaw-voice
-cd ~/.local/share/openclaw-voice
+  ~/.local/share/openclaw-local-voice
+cd ~/.local/share/openclaw-local-voice
 npm ci
 npm run build
-python3 -m venv venv
-venv/bin/pip install -r requirements.txt
+python3 -m venv ~/.local/share/openclaw-voice/venv
+~/.local/share/openclaw-voice/venv/bin/pip install -r requirements.txt
 npm run models:download
 ```
 
@@ -44,7 +46,9 @@ centenas de megabytes. Não execute `models:download` sob
 
 Copie `.env.example` para
 `~/.config/openclaw-voice-assistant.env` e ajuste o microfone e o comando
-OpenClaw. `OPENCLAW_COMMAND` deve ser um único executável, sem argumentos
+OpenClaw. Mantenha `VOICE_RMS_THRESHOLD` e `VOICE_INPUT_GAIN` nos padrões salvo
+medição em contrário: um limiar alto corta o início da frase e impede a detecção
+da wake word. `OPENCLAW_COMMAND` deve ser um único executável, sem argumentos
 adicionais. O worker Python padrão fica em
 `~/.local/share/openclaw-voice/venv/bin/python`.
 
@@ -75,7 +79,7 @@ Habilite o linger para iniciar os serviços sem sessão aberta:
 
 ```bash
 npm test
-venv/bin/python -m unittest discover -s tests -p 'test_kokoro_worker.py'
+~/.local/share/openclaw-voice/venv/bin/python -m unittest discover -s tests -p 'test_kokoro_worker.py'
 ```
 
 ## Helper TTS remoto
