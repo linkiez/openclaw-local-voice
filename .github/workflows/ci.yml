@@ -17,7 +17,9 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      # onnxruntime-node's install script fetches CUDA binaries that are not
+      # needed: the tests do not load models.
+      - run: npm ci --ignore-scripts
       - run: npm test
       - uses: actions/setup-python@v5
         with:
