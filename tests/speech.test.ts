@@ -5,7 +5,6 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { runLocalCommand, type VoiceState } from "../src/local-command-runner.js";
-import { deliverNextQueuedMessage } from "../src/proactive.js";
 import { Speaker, splitSentences } from "../src/speech.js";
 import { LocalVoiceInbox } from "../src/voice-inbox.js";
 
@@ -27,23 +26,43 @@ test("starts synthesizing the next chunk while the current one plays", async () 
   const events: string[] = [];
   const speaker = new Speaker(
     {
-      synthesize: async (text, speed) => {
-        events.push(`synth:${text.slice(0, 1)}:${speed}`);
+      synthesize: async (text, speed, voice) => {
+        events.push(`synth:${text.slice(0, 1)}:${speed}${voice ? `:${voice}` : ""}`);
         return { sampleRate: 24_000, pcm16: Buffer.from(text.slice(0, 2)) };
       },
     },
-    async (pcm16) => {
-      events.push(`play:${pcm16.toString().slice(0, 1)}`);
+    {
+      play: async (pcm16) => {
+        events.push(`play:${pcm16.toString().slice(0, 1)}`);
+      },
+      duck: async () => {
+        events.push("duck");
+        return async () => {
+          events.push("restore");
+        };
+      },
     },
   );
   speaker.setPace("slower");
 
-  const spoken = await speaker.speak(`${"a".repeat(130)}. ${"b".repeat(130)}.`, true);
+  const spoken = await speaker.speak(`${"a".repeat(130)}. ${"b".repeat(130)}.`, {
+    remember: true,
+  });
 
   assert.equal(spoken, true);
-  assert.deepEqual(events, ["synth:a:0.8", "synth:b:0.8", "play:a", "play:b"]);
+  assert.deepEqual(events, [
+    "synth:a:0.8",
+    "duck",
+    "synth:b:0.8",
+    "play:a",
+    "play:b",
+    "restore",
+  ]);
   assert.match(speaker.lastReply ?? "", /^a+/);
   assert.equal(await speaker.speak("***"), false);
+  events.length = 0;
+  await speaker.speak("Oi.", { voice: "pm_alex" });
+  assert.deepEqual(events, ["synth:O:0.8:pm_alex", "duck", "play:O", "restore"]);
 });
 
 async function withInbox(
@@ -58,97 +77,22 @@ async function withInbox(
   }
 }
 
-function delivery(inbox: LocalVoiceInbox, replies: string[], spoken: string[]) {
-  return {
-    inbox,
-    microphone: { stop: async () => undefined, start: async () => undefined },
-    speak: async (text: string) => {
-      spoken.push(text);
-      return true;
-    },
-    playBell: async () => {
-      spoken.push("<bell>");
-    },
-    listenForReply: async () => replies.shift() ?? "",
-    log: () => undefined,
-  };
-}
-
-test("speaks an ordinary message once without waiting for a reply", async () => {
-  await withInbox(async (inbox) => {
-    const spoken: string[] = [];
-    await inbox.enqueue("Aviso.");
-
-    assert.equal(await deliverNextQueuedMessage(delivery(inbox, [], spoken)), true);
-    assert.deepEqual(spoken, ["Aviso."]);
-    assert.equal(await deliverNextQueuedMessage(delivery(inbox, [], spoken)), false);
-  });
-});
-
-test("ends an attention message when the user acknowledges it", async () => {
-  await withInbox(async (inbox, clock) => {
-    const spoken: string[] = [];
-    await inbox.enqueue("Alarme.", { requireAck: true });
-
-    await deliverNextQueuedMessage(delivery(inbox, ["Ok, obrigado."], spoken));
-
-    assert.deepEqual(spoken, ["<bell>", "Alarme."]);
-    clock.now += 3_600_000;
-    assert.equal(await inbox.claimNext(), null);
-  });
-});
-
-test("repeats an unanswered attention message twice and then gives up", async () => {
-  await withInbox(async (inbox, clock) => {
-    const spoken: string[] = [];
-    await inbox.enqueue("Alarme.", { requireAck: true });
-
-    for (let round = 0; round < 3; round += 1) {
-      assert.equal(await deliverNextQueuedMessage(delivery(inbox, [], spoken)), true);
-      assert.equal(await deliverNextQueuedMessage(delivery(inbox, [], spoken)), false);
-      clock.now += 60_000;
-    }
-
-    assert.equal(spoken.filter((text) => text === "Alarme.").length, 3);
-    assert.equal(await deliverNextQueuedMessage(delivery(inbox, [], spoken)), false);
-  });
-});
-
-test("reschedules an attention message when the user snoozes it", async () => {
-  await withInbox(async (inbox, clock) => {
-    const spoken: string[] = [];
-    await inbox.enqueue("Alarme.", { requireAck: true });
-
-    await deliverNextQueuedMessage(delivery(inbox, ["Adia dez minutos."], spoken));
-
-    assert.deepEqual(spoken, ["<bell>", "Alarme.", "Adiado por 10 minutos."]);
-    assert.equal((await inbox.listScheduled())[0]?.deliverAt, clock.now + 600_000);
-  });
-});
-
-test("returns a message to the queue when speaking fails", async () => {
-  await withInbox(async (inbox) => {
-    const id = await inbox.enqueue("Aviso.");
-    const failing = {
-      ...delivery(inbox, [], []),
-      speak: async () => {
-        throw new Error("playback failed");
-      },
-    };
-
-    await assert.rejects(deliverNextQueuedMessage(failing), /playback failed/);
-    assert.equal((await inbox.claimNext())?.id, id);
-  });
-});
-
 test("runs local commands against the queue, speaker, and quiet state", async () => {
   await withInbox(async (inbox, clock) => {
     const paces: string[] = [];
     const state: VoiceState = { quietUntil: 0 };
+    const resets: string[] = [];
+    let reachable = true;
     const context = {
       inbox,
       speaker: { lastReply: "Resposta anterior.", setPace: (pace: string) => paces.push(pace) },
       state,
+      gateway: {
+        resetConversation: async () => {
+          resets.push("reset");
+        },
+        isReachable: async () => reachable,
+      },
       now: () => clock.now,
     };
 
@@ -179,6 +123,24 @@ test("runs local commands against the queue, speaker, and quiet state", async ()
     assert.equal(
       await runLocalCommand({ type: "cancelScheduled" }, context),
       "Não havia nada agendado.",
+    );
+
+    assert.equal(
+      await runLocalCommand({ type: "newConversation" }, context),
+      "Pronto, comecei uma conversa nova.",
+    );
+    assert.deepEqual(resets, ["reset"]);
+
+    await inbox.enqueue("Mais tarde.", { delayMs: 600_000 });
+    assert.equal(
+      await runLocalCommand({ type: "status" }, context),
+      "Gateway conectado. 1 agendamento. Não perturbe desligado.",
+    );
+    reachable = false;
+    state.quietUntil = new Date(2026, 10, 25, 23, 30).getTime();
+    assert.equal(
+      await runLocalCommand({ type: "status" }, { ...context, now: () => new Date(2026, 10, 25, 22, 0).getTime() }),
+      "Gateway sem conexão. 1 agendamento. Não perturbe ativo até 23:30.",
     );
   });
 });

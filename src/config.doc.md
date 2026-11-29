@@ -47,6 +47,12 @@ erro explícito durante a inicialização.
 falados que direcionam um pedido a outro agente; entradas malformadas causam
 erro na inicialização.
 
+Outras opções: `VOICE_AGENT_VOICES` (`agent-id=voz`, vozes `pf_dora`, `pm_alex`,
+`pm_santa`), `VOICE_AWAY_IDLE_MINUTES` (padrão 10), `VOICE_DUCK_RATIO` (0 a 1,
+padrão 0,3), `VOICE_TELEGRAM_ACCOUNT` (padrão `default`) e
+`VOICE_TELEGRAM_TARGET` (chat numérico; sem ele a reserva no Telegram fica
+desligada).
+
 Configure `VOICE_MIC_SOURCE` e `OPENCLAW_SESSION_KEY` em um arquivo de ambiente
 local protegido.
 

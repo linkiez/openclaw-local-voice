@@ -10,8 +10,10 @@ falha. Cobre `local-commands.ts`, `local-command-runner.ts`, `duration.ts`,
 ## Responsabilidades
 
 - `parseLocalCommand`: repetir, ritmo da fala, não perturbe, listar e cancelar
-  agendamentos. Só frases curtas e inteiras casam; o resto vai ao agente.
-- `runLocalCommand`: aplica o comando e devolve a frase de resposta.
+  agendamentos, nova conversa e status. Só frases curtas e inteiras casam; o resto vai ao agente.
+- `runLocalCommand`: aplica o comando e devolve a frase de resposta; "nova
+  conversa" e "status" usam as operações de Gateway do contexto
+  (`resetConversation`, `isReachable`).
 - `parseDurationMinutes`: "meia hora", "uma hora e meia", "45 minutos".
 - `parseAckReply`: confirmação, adiamento ou resposta não reconhecida.
 - `parseAgentRoute`: "pergunta ao <alias> ..." → agente e pedido restante.

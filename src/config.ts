@@ -38,17 +38,31 @@ const DEFAULT_AGENT_ALIASES =
   "segurança=security-expert,security=security-expert," +
   "jcm=jcm-owner,j c m=jcm-owner,principal=main,main=main";
 
-function agentAliases(): Readonly<Record<string, string>> {
-  const aliases: Record<string, string> = {};
-  const configured = process.env.VOICE_AGENT_ALIASES ?? DEFAULT_AGENT_ALIASES;
-  for (const entry of configured.split(",")) {
-    const [alias, agentId, ...extra] = entry.split("=").map((part) => part.trim());
-    if (!alias || !agentId || extra.length > 0 || !/^[a-z0-9-]+$/.test(agentId)) {
-      throw new Error("VOICE_AGENT_ALIASES must be a list of alias=agent-id pairs");
+const DEFAULT_AGENT_VOICES = "security-expert=pm_alex";
+
+function keyValueMap(
+  name: string,
+  defaultValue: string,
+  valuePattern: RegExp,
+): Readonly<Record<string, string>> {
+  const entries: Record<string, string> = {};
+  const configured = process.env[name] ?? defaultValue;
+  for (const entry of configured.split(",").filter((part) => part.trim())) {
+    const [key, value, ...extra] = entry.split("=").map((part) => part.trim());
+    if (!key || !value || extra.length > 0 || !valuePattern.test(value)) {
+      throw new Error(`${name} must be a comma-separated list of key=value pairs`);
     }
-    aliases[alias] = agentId;
+    entries[key] = value;
   }
-  return Object.freeze(aliases);
+  return Object.freeze(entries);
+}
+
+function ratio(name: string, defaultValue: number): number {
+  const value = positiveNumber(name, defaultValue);
+  if (value > 1) {
+    throw new Error(`${name} must be between 0 and 1`);
+  }
+  return value;
 }
 
 if (!openClawCommand.trim()) {
@@ -78,7 +92,16 @@ export const appConfig = Object.freeze({
     "/usr/share/sounds/freedesktop/stereo/bell.oga",
   openClawCommand,
   agentId: "infra-monitor",
-  agentAliases: agentAliases(),
+  agentAliases: keyValueMap("VOICE_AGENT_ALIASES", DEFAULT_AGENT_ALIASES, /^[a-z0-9-]+$/),
+  agentVoices: keyValueMap(
+    "VOICE_AGENT_VOICES",
+    DEFAULT_AGENT_VOICES,
+    /^(?:pf_dora|pm_alex|pm_santa)$/,
+  ),
+  awayIdleMs: positiveNumber("VOICE_AWAY_IDLE_MINUTES", 10) * 60_000,
+  duckRatio: ratio("VOICE_DUCK_RATIO", 0.3),
+  telegramAccount: process.env.VOICE_TELEGRAM_ACCOUNT ?? "default",
+  telegramTarget: process.env.VOICE_TELEGRAM_TARGET?.trim() || undefined,
   sessionKey:
     process.env.OPENCLAW_SESSION_KEY ??
     "agent:infra-monitor:explicit:openclaw-local-voice",

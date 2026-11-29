@@ -57,8 +57,15 @@ flowchart TD
 
 Comandos locais: "repete", "mais devagar", "mais rápido", "velocidade normal",
 "silêncio por uma hora" / "não perturbe", "pode falar", "quais alarmes eu
-tenho", "cancela os alarmes". O não perturbe vale até o prazo ou até reiniciar o
-serviço e retém todas as mensagens da fila.
+tenho", "cancela os alarmes", "nova conversa" (reinicia a sessão do agente
+atual no Gateway) e "status da voz" (Gateway, agendamentos e não perturbe). O
+não perturbe vale até o prazo ou até reiniciar o serviço; ele e a ausência do
+usuário (tela bloqueada ou 10 minutos sem uso, `presence.ts`) retêm as mensagens
+comuns e desviam ao Telegram as que exigem confirmação.
+
+Cada agente pode falar com uma voz própria (`VOICE_AGENT_VOICES`, padrão
+`security-expert=pm_alex`), nas respostas e nos avisos que ele enfileira. Outras
+reproduções de áudio são abaixadas durante a fala (`ducking.ts`).
 
 Escolha de agente: "pergunta ao jcm ...", "fala com o segurança ...". O agente
 citado atende também os seguimentos da mesma conversa, em sessão própria

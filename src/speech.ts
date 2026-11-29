@@ -1,4 +1,5 @@
 import { spokenText } from "./audio.js";
+import type { RestoreVolume } from "./ducking.js";
 import { playPcm } from "./playback.js";
 import type { PcmAudio } from "./tts-worker-client.js";
 
@@ -16,9 +17,26 @@ export interface SpeechSynthesizer {
    *
    * @param text - Plain text to speak.
    * @param speed - Speech rate.
+   * @param voice - Optional voice name.
    * @returns Mono PCM16 audio.
    */
-  synthesize(text: string, speed?: number): Promise<PcmAudio>;
+  synthesize(text: string, speed?: number, voice?: string): Promise<PcmAudio>;
+}
+
+/** Per-utterance speech options. */
+export interface SpeakOptions {
+  /** Keep the text as the last repeatable reply. */
+  remember?: boolean;
+  /** Voice to use instead of the worker default. */
+  voice?: string | undefined;
+}
+
+/** Playback and ducking hooks, injectable for tests. */
+export interface SpeakerHooks {
+  /** Plays one PCM16 chunk. */
+  play?: (pcm16: Buffer, sampleRate: number) => Promise<void>;
+  /** Lowers other audio for the duration of one utterance. */
+  duck?: () => Promise<RestoreVolume>;
 }
 
 /**
@@ -68,14 +86,11 @@ export class Speaker {
    * Creates a speaker on top of a synthesizer and a playback function.
    *
    * @param synthesizer - Local text-to-speech engine.
-   * @param play - Playback function, injectable for tests.
+   * @param hooks - Optional playback and ducking functions.
    */
   constructor(
     private readonly synthesizer: SpeechSynthesizer,
-    private readonly play: (
-      pcm16: Buffer,
-      sampleRate: number,
-    ) => Promise<void> = playPcm,
+    private readonly hooks: SpeakerHooks = {},
   ) {}
 
   /** Last reply stored with `remember`, available for "repete". */
@@ -96,11 +111,13 @@ export class Speaker {
    * Speaks text after removing markup.
    *
    * @param text - Reply or notice to speak.
-   * @param remember - Whether to keep the text as the last repeatable reply.
+   * @param options - Whether to remember the text and which voice to use.
    * @returns False when the text has nothing speakable.
    * @throws {Error} If synthesis or playback fails.
    */
-  async speak(text: string, remember = false): Promise<boolean> {
+  async speak(text: string, options: SpeakOptions = {}): Promise<boolean> {
+    const { remember = false, voice } = options;
+    const play = this.hooks.play ?? playPcm;
     const chunks = splitSentences(spokenText(text));
     const first = chunks[0];
     if (first === undefined) {
@@ -110,23 +127,24 @@ export class Speaker {
       this.remembered = text;
     }
 
-    let pending: Promise<PcmAudio> | undefined = this.synthesizer.synthesize(
-      first,
-      this.speed,
-    );
+    const synthesize = (chunk: string) =>
+      voice === undefined
+        ? this.synthesizer.synthesize(chunk, this.speed)
+        : this.synthesizer.synthesize(chunk, this.speed, voice);
+    let pending: Promise<PcmAudio> | undefined = synthesize(first);
+    const restore = await (this.hooks.duck?.() ?? Promise.resolve(undefined));
     try {
       for (let index = 0; pending; index += 1) {
         const audio = await pending;
         const next = chunks[index + 1];
-        pending =
-          next === undefined
-            ? undefined
-            : this.synthesizer.synthesize(next, this.speed);
-        await this.play(audio.pcm16, audio.sampleRate);
+        pending = next === undefined ? undefined : synthesize(next);
+        await play(audio.pcm16, audio.sampleRate);
       }
     } catch (error) {
       pending?.catch(() => undefined);
       throw error;
+    } finally {
+      await restore?.();
     }
     return true;
   }

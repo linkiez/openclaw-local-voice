@@ -7,13 +7,21 @@ import { isEnglishWakeCandidate, stripWakePrefix } from "./audio.js";
 import { captureUtterance, Microphone } from "./capture.js";
 import { appConfig } from "./config.js";
 import { describeFailure } from "./diagnostics.js";
-import { askOpenClaw, createGatewayCall } from "./gateway.js";
+import { duckOtherAudio } from "./ducking.js";
+import {
+  askOpenClaw,
+  createGatewayCall,
+  isGatewayReachable,
+  resetOpenClawSession,
+} from "./gateway.js";
 import { loadWhisper, transcribe } from "./inference.js";
 import { runLocalCommand, type VoiceState } from "./local-command-runner.js";
 import { parseLocalCommand } from "./local-commands.js";
 import { playLocalBell } from "./playback.js";
-import { deliverNextQueuedMessage } from "./proactive.js";
+import { isUserPresent } from "./presence.js";
+import { deliverNextQueuedMessage, type Availability } from "./proactive.js";
 import { Speaker } from "./speech.js";
+import { sendTelegram } from "./telegram.js";
 import { KokoroWorkerClient } from "./tts-worker-client.js";
 import { LocalVoiceInbox } from "./voice-inbox.js";
 
@@ -21,6 +29,7 @@ const MICROPHONE_NOTICE_FAILURES = 3;
 const MAX_RESTART_DELAY_MS = 30_000;
 const GATEWAY_CHECK_ATTEMPTS = 6;
 const GATEWAY_CHECK_INTERVAL_MS = 10_000;
+const HELD_MESSAGE_RETRY_MS = 15_000;
 
 const logger = {
   info(message: string): void {
@@ -62,14 +71,18 @@ async function playAudioCue(
   }
 }
 
-async function say(
-  session: VoiceSession,
-  text: string,
-  remember = false,
-): Promise<boolean> {
+function voiceFor(agentId: string | undefined): string | undefined {
+  return agentId === undefined ? undefined : appConfig.agentVoices[agentId];
+}
+
+function defaultTarget(): AgentTarget {
+  return { agentId: appConfig.agentId, sessionKey: appConfig.sessionKey };
+}
+
+async function say(session: VoiceSession, text: string): Promise<boolean> {
   await session.microphone.stop();
   try {
-    return await session.speaker.speak(text, remember);
+    return await session.speaker.speak(text);
   } finally {
     await session.microphone.start();
   }
@@ -105,7 +118,10 @@ async function askAgent(
       target.sessionKey,
       target.agentId,
     );
-    await session.speaker.speak(response, true);
+    await session.speaker.speak(response, {
+      remember: true,
+      voice: voiceFor(target.agentId),
+    });
     return true;
   } catch (error) {
     logger.error("Voice request failed; transcript and audio were not logged", error);
@@ -122,15 +138,21 @@ async function askAgent(
 
 async function respond(session: VoiceSession, firstCommand: string): Promise<void> {
   let command = firstCommand;
-  let target: AgentTarget = {
-    agentId: appConfig.agentId,
-    sessionKey: appConfig.sessionKey,
-  };
+  let target = defaultTarget();
   while (command) {
     const localCommand = parseLocalCommand(command);
     if (localCommand) {
       logger.info("Local voice command handled without the Gateway");
-      await say(session, await runLocalCommand(localCommand, session));
+      const current = target;
+      const reply = await runLocalCommand(localCommand, {
+        ...session,
+        gateway: {
+          resetConversation: () =>
+            resetOpenClawSession(createGatewayCall(), current.sessionKey, current.agentId),
+          isReachable: () => isGatewayReachable(createGatewayCall()),
+        },
+      });
+      await say(session, reply);
       return;
     }
 
@@ -208,7 +230,9 @@ export async function main(): Promise<void> {
   const ttsWorker = new KokoroWorkerClient();
   const session: VoiceSession = {
     microphone,
-    speaker: new Speaker(ttsWorker),
+    speaker: new Speaker(ttsWorker, {
+      duck: () => duckOtherAudio(appConfig.duckRatio),
+    }),
     inbox: new LocalVoiceInbox(),
     state: { quietUntil: 0 },
   };
@@ -222,25 +246,39 @@ export async function main(): Promise<void> {
       logger.error("Could not stop the microphone cleanly", error);
     });
   };
+  const availability = async (): Promise<Availability> => {
+    if (Date.now() < session.state.quietUntil) {
+      return "quiet";
+    }
+    return (await isUserPresent(appConfig.awayIdleMs)) ? "present" : "away";
+  };
   const deliverQueuedMessage = async (quietDurationMs: number): Promise<boolean> => {
     const now = Date.now();
-    if (
-      quietDurationMs < 2_000 ||
-      now < nextInboxCheckAt ||
-      now < session.state.quietUntil
-    ) {
+    if (quietDurationMs < 2_000 || now < nextInboxCheckAt) {
       return false;
     }
     nextInboxCheckAt = now + 500;
     try {
-      return await deliverNextQueuedMessage({
+      const outcome = await deliverNextQueuedMessage({
         inbox: session.inbox,
         microphone,
-        speak: (text) => session.speaker.speak(text),
+        speak: (text, agentId) =>
+          session.speaker.speak(text, { voice: voiceFor(agentId) }),
         playBell: playLocalBell,
         listenForReply: (timeoutMs) => listen(session, timeoutMs),
+        availability,
+        escalate: (text) =>
+          sendTelegram(text, {
+            command: appConfig.openClawCommand,
+            account: appConfig.telegramAccount,
+            target: appConfig.telegramTarget,
+          }),
         log: (message) => logger.info(message),
       });
+      if (outcome === "held") {
+        nextInboxCheckAt = Date.now() + HELD_MESSAGE_RETRY_MS;
+      }
+      return outcome === "delivered";
     } catch (error) {
       nextInboxCheckAt = Date.now() + 30_000;
       logger.error(
@@ -267,6 +305,9 @@ export async function main(): Promise<void> {
     logger.info(
       "Listening locally for OpenClaw; audio and recognized text are not logged or uploaded",
     );
+    if (!appConfig.telegramTarget) {
+      logger.info("Telegram fallback is disabled; VOICE_TELEGRAM_TARGET is not set");
+    }
     void reportGatewayHealth(session.inbox).catch((error: unknown) => {
       logger.error("Could not report the Gateway health check", error);
     });

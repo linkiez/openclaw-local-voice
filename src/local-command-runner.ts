@@ -24,8 +24,18 @@ export interface LocalCommandContext {
   };
   /** Do-not-disturb state. */
   state: VoiceState;
+  /** Gateway operations used by "nova conversa" and "status". */
+  gateway: {
+    resetConversation(): Promise<void>;
+    isReachable(): Promise<boolean>;
+  };
   /** Clock, injectable for tests. */
   now?: () => number;
+}
+
+function clockTime(epochMs: number): string {
+  const date = new Date(epochMs);
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
 function spokenDuration(totalMinutes: number): string {
@@ -84,6 +94,23 @@ export async function runLocalCommand(
       return cancelled === 1
         ? "Cancelei 1 agendamento."
         : `Cancelei ${cancelled} agendamentos.`;
+    }
+    case "newConversation":
+      await context.gateway.resetConversation();
+      return "Pronto, comecei uma conversa nova.";
+    case "status": {
+      const [reachable, scheduled] = await Promise.all([
+        context.gateway.isReachable(),
+        context.inbox.listScheduled(),
+      ]);
+      const gateway = reachable ? "Gateway conectado." : "Gateway sem conexão.";
+      const queue =
+        scheduled.length === 1 ? "1 agendamento." : `${scheduled.length} agendamentos.`;
+      const quiet =
+        context.state.quietUntil > now
+          ? `Não perturbe ativo até ${clockTime(context.state.quietUntil)}.`
+          : "Não perturbe desligado.";
+      return `${gateway} ${queue} ${quiet}`;
     }
     case "listScheduled": {
       const scheduled = await context.inbox.listScheduled();

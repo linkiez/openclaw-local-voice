@@ -34,6 +34,10 @@ test("recognizes short local commands", () => {
   assert.deepEqual(parseLocalCommand("Cancela os alarmes."), {
     type: "cancelScheduled",
   });
+  assert.deepEqual(parseLocalCommand("Nova conversa."), { type: "newConversation" });
+  assert.deepEqual(parseLocalCommand("Esquece a conversa."), { type: "newConversation" });
+  assert.deepEqual(parseLocalCommand("Status da voz."), { type: "status" });
+  assert.deepEqual(parseLocalCommand("Diagnóstico"), { type: "status" });
 });
 
 test("leaves ordinary requests for the agent", () => {

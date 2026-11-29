@@ -11,6 +11,8 @@ toca, para reduzir a espera até o primeiro áudio em respostas longas.
 - Encadear síntese e reprodução (`playback.ts`).
 - Guardar a última resposta para o comando "repete".
 - Aplicar o ritmo escolhido por voz: devagar (0,8), normal (0,95), rápido (1,1).
+- Usar a voz pedida por fala (`voice`) e abaixar outros áudios durante a fala
+  pelo gancho `duck`.
 
 ## Entradas e saídas
 
@@ -22,10 +24,10 @@ toca, para reduzir a espera até o primeiro áudio em respostas longas.
 ```ts
 export function splitSentences(text: string): string[];
 export class Speaker {
-  constructor(synthesizer: SpeechSynthesizer, play?: PlayFunction);
+  constructor(synthesizer: SpeechSynthesizer, hooks?: SpeakerHooks);
   readonly lastReply: string | undefined;
   setPace(pace: "slower" | "normal" | "faster"): void;
-  speak(text: string, remember?: boolean): Promise<boolean>;
+  speak(text: string, options?: { remember?: boolean; voice?: string }): Promise<boolean>;
 }
 ```
 
@@ -45,7 +47,7 @@ agente.
 
 ```ts
 const speaker = new Speaker(new KokoroWorkerClient());
-await speaker.speak("Tudo certo. O backup terminou às três.", true);
+await speaker.speak("Tudo certo. O backup terminou às três.", { remember: true });
 ```
 
 ## Dependências e integrações

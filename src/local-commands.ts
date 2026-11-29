@@ -10,7 +10,9 @@ export type LocalCommand =
   | { type: "quiet"; minutes: number }
   | { type: "quietOff" }
   | { type: "listScheduled" }
-  | { type: "cancelScheduled" };
+  | { type: "cancelScheduled" }
+  | { type: "newConversation" }
+  | { type: "status" };
 
 const MAX_COMMAND_TOKENS = 10;
 const DEFAULT_QUIET_MINUTES = 60;
@@ -49,6 +51,14 @@ const SIMPLE_COMMANDS: ReadonlyArray<[RegExp, LocalCommand]> = [
       `^(?:cancela|cancele|cancelar|apaga|apague|remove|remova)(?: o| os| meu| meus| todos)* ${SCHEDULED_NOUN}$`,
     ),
     { type: "cancelScheduled" },
+  ],
+  [
+    /^(?:(?:comeca|comece|inicia|inicie|abre|abra) )?(?:uma )?(?:nova conversa|conversa nova)$|^(?:esquece|esqueca|limpa|limpe|reinicia|reinicie) (?:a |essa |esta )?conversa$|^comeca do zero$/,
+    { type: "newConversation" },
+  ],
+  [
+    /^(?:status|estado|diagnostico)(?: da voz| do assistente| do sistema)?$|^como (?:voce )?esta (?:funcionando|o assistente)$/,
+    { type: "status" },
   ],
 ];
 const QUIET_PATTERN =
