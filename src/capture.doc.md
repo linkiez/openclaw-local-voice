@@ -52,4 +52,7 @@ await microphone.stop();
 
 ## Dependências e integrações
 
+Uma leitura pendente falha com "stream stalled" se nenhum áudio chegar em 5
+segundos, para que o serviço reinicie a captura em vez de ficar surdo.
+
 Requer `parec`, PipeWire/PulseAudio e configuração em `src/config.ts`.

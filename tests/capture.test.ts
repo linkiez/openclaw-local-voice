@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { captureUtterance, FRAME_BYTES } from "../src/capture.js";
+import { captureUtterance, FRAME_BYTES, Microphone } from "../src/capture.js";
 
 class FrameSource {
   constructor(private readonly frames: Buffer[]) {}
@@ -63,4 +63,24 @@ test("rejects a malformed short PCM frame", async () => {
     captureUtterance(source, 1_000),
     /invalid audio frame/,
   );
+});
+
+test("fails a pending read when the capture stream delivers no audio", async () => {
+  const microphone = new Microphone({ command: "sleep", args: ["30"], stallMs: 100 });
+  await microphone.start();
+  try {
+    await assert.rejects(microphone.readFrame(), /stalled/);
+  } finally {
+    await microphone.stop();
+  }
+});
+
+test("returns null on a read timeout shorter than the stall timeout", async () => {
+  const microphone = new Microphone({ command: "sleep", args: ["30"], stallMs: 5_000 });
+  await microphone.start();
+  try {
+    assert.equal(await microphone.readFrame(50), null);
+  } finally {
+    await microphone.stop();
+  }
 });
