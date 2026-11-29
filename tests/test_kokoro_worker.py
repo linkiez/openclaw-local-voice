@@ -3,7 +3,23 @@ import unittest
 
 import numpy as np
 
-from tools.kokoro_tts_worker import encode_audio, synthesize_text
+from tools.kokoro_tts_worker import (
+    PITCH_FACTOR,
+    encode_audio,
+    raise_pitch,
+    synthesize_text,
+)
+
+
+class KokoroStub:
+    """Records the synthesis call and returns a fixed ramp of samples."""
+
+    def __init__(self):
+        self.call = None
+
+    def create(self, text, **options):
+        self.call = (text, options)
+        return np.linspace(-0.5, 0.5, 1_100, dtype=np.float32), 24_000
 
 
 class KokoroWorkerTests(unittest.TestCase):
@@ -14,32 +30,31 @@ class KokoroWorkerTests(unittest.TestCase):
         np.testing.assert_array_equal(pcm16, [-32767, -16383, 16383, 32767])
         self.assertEqual(response["sampleRate"], 24_000)
 
-    def test_synthesis_preserves_the_existing_portuguese_voice(self):
-        class KokoroStub:
-            def __init__(self):
-                self.call = None
+    def test_raise_pitch_shortens_audio_by_the_pitch_factor(self):
+        samples = np.linspace(-1.0, 1.0, 1_100, dtype=np.float32)
 
-            def create(self, text, **options):
-                self.call = (text, options)
-                return np.array([0.25, -0.25], dtype=np.float32), 24_000
+        shifted = raise_pitch(samples, 1.1)
 
+        self.assertEqual(shifted.size, 1_000)
+        self.assertAlmostEqual(float(shifted[0]), -1.0)
+        self.assertEqual(shifted.dtype, np.float32)
+
+    def test_synthesis_uses_dora_and_keeps_the_requested_tempo(self):
         kokoro = KokoroStub()
-        synthesize_text(kokoro, "Olá")
+        response = synthesize_text(kokoro, "Olá")
 
-        self.assertEqual(
-            kokoro.call,
-            ("Olá", {"voice": "pf_dora", "speed": 0.95, "lang": "pt-br"}),
-        )
+        text, options = kokoro.call
+        self.assertEqual(text, "Olá")
+        self.assertEqual(options["lang"], "pt-br")
+        self.assertAlmostEqual(options["speed"], 0.95 / PITCH_FACTOR)
+        self.assertEqual(options["voice"], "pf_dora")
+        pcm16 = base64.b64decode(response["pcm16"])
+        self.assertEqual(len(pcm16) // 2, round(1_100 / PITCH_FACTOR))
 
     def test_synthesis_accepts_a_bounded_speed(self):
-        class KokoroStub:
-            def create(self, text, **options):
-                self.speed = options["speed"]
-                return np.array([0.25], dtype=np.float32), 24_000
-
         kokoro = KokoroStub()
         synthesize_text(kokoro, "Olá", 0.8)
-        self.assertEqual(kokoro.speed, 0.8)
+        self.assertAlmostEqual(kokoro.call[1]["speed"], 0.8 / PITCH_FACTOR)
 
         for invalid in (0.1, 3, "fast", True):
             with self.assertRaises(ValueError):

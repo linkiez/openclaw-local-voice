@@ -69,7 +69,8 @@ export function parseTtsResponse(line: string): PcmAudio {
 }
 
 /**
- * Maintains one local Python/Kokoro worker to preserve the `pf_dora` voice.
+ * Maintains one local Python/Kokoro worker that speaks with the Brazilian
+ * `pf_dora` voice, pitched 8% higher.
  */
 export class KokoroWorkerClient {
   private child: ChildProcessWithoutNullStreams | undefined;

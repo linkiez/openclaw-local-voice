@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Persistent local Kokoro TTS worker that preserves the pf_dora voice."""
+"""Persistent local Kokoro TTS worker with a slightly brighter pf_dora voice."""
 
 from __future__ import annotations
 
@@ -25,7 +25,9 @@ VOICE_DATA_DIRECTORY = Path(
 )
 MODEL_PATH = VOICE_DATA_DIRECTORY / "models/kokoro/kokoro-v1.0.onnx"
 VOICES_PATH = VOICE_DATA_DIRECTORY / "models/kokoro/voices-v1.0.bin"
-VOICE_NAME = "pf_dora"
+VOICE = "pf_dora"
+PITCH_FACTOR = 1.08
+VOICE_NAME = f"{VOICE} (+8% pitch)"
 
 
 def encode_audio(samples: np.ndarray, sample_rate: int) -> dict[str, str | int]:
@@ -44,6 +46,16 @@ def encode_audio(samples: np.ndarray, sample_rate: int) -> dict[str, str | int]:
         "sampleRate": sample_rate,
         "pcm16": base64.b64encode(pcm16).decode("ascii"),
     }
+
+
+def raise_pitch(samples: np.ndarray, factor: float) -> np.ndarray:
+    """Raise pitch by resampling; the audio gets shorter by the same factor.
+
+    Synthesizing at ``speed / factor`` beforehand keeps the overall tempo.
+    """
+    length = int(round(samples.size / factor))
+    positions = np.minimum(np.arange(length) * factor, samples.size - 1)
+    return np.interp(positions, np.arange(samples.size), samples).astype(np.float32)
 
 
 DEFAULT_SPEED = 0.95
@@ -66,11 +78,11 @@ def synthesize_text(
 
     samples, sample_rate = kokoro.create(
         text.strip(),
-        voice=VOICE_NAME,
-        speed=float(speed),
+        voice=VOICE,
+        speed=float(speed) / PITCH_FACTOR,
         lang="pt-br",
     )
-    return encode_audio(samples, sample_rate)
+    return encode_audio(raise_pitch(samples, PITCH_FACTOR), sample_rate)
 
 
 def load_kokoro() -> Kokoro:

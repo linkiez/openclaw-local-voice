@@ -23,7 +23,7 @@ export function main(): Promise<void>;
 
 ## Fluxo principal
 
-Lê stdin → remove marcação → sintetiza com `pf_dora` → encapsula PCM16 em WAV.
+Lê stdin → remove marcação → sintetiza com a voz do worker (`pf_dora`, tom +8%) → encapsula PCM16 em WAV.
 
 ## Tratamento de erros e casos-limite
 

@@ -2,7 +2,7 @@
 
 ## Visão geral
 
-Mantém a comunicação NDJSON com o worker Python que conserva a voz `pf_dora`.
+Mantém a comunicação NDJSON com o worker Python que fala com a voz `pf_dora` com tom 8% mais agudo.
 
 ## Responsabilidades
 

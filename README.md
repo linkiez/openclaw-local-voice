@@ -5,8 +5,8 @@ contínua com OpenClaw e campainhas no início e no fim da captura. A captura,
 detecção de fala, Whisper e comunicação com o Gateway rodam em Node.js/TypeScript.
 O áudio fica local; somente a transcrição é enviada ao Gateway.
 
-O worker Kokoro permanece em Python para manter a voz brasileira `pf_dora`,
-indisponível nas vozes fornecidas por `kokoro-js`. Ele é chamado localmente pelo
+O worker Kokoro permanece em Python para a voz brasileira `pf_dora` (tom 8% mais
+agudo), indisponível nas vozes fornecidas por `kokoro-js`. Ele é chamado localmente pelo
 processo TypeScript, mantém o modelo carregado entre respostas e não registra o
 texto falado.
 
@@ -20,7 +20,7 @@ texto falado.
 
 Os pesos são baixados para `~/.local/share/openclaw-voice/models/` e não são
 incluídos no repositório. O cache Whisper usa CPU quantizada; o worker Kokoro
-usa CUDA e a voz `pf_dora`.
+usa CUDA e a voz `pf_dora` com tom 8% mais agudo.
 
 ## Instalação
 
