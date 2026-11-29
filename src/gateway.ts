@@ -257,3 +257,44 @@ export async function askOpenClaw(
 
   throw new Error("OpenClaw voice chat did not finish before timeout");
 }
+
+/**
+ * Starts a fresh conversation in a voice session, discarding its context.
+ *
+ * @param gatewayCall - Function used to invoke OpenClaw Gateway methods.
+ * @param sessionKey - Session to reset.
+ * @param agentId - Agent that owns the session.
+ * @returns A promise resolved when the Gateway confirms the reset.
+ * @throws {Error} If the Gateway rejects the reset.
+ */
+export async function resetOpenClawSession(
+  gatewayCall: GatewayCall,
+  sessionKey: string = appConfig.sessionKey,
+  agentId: string = appConfig.agentId,
+): Promise<void> {
+  const response = await gatewayCall("sessions.reset", { key: sessionKey, agentId });
+  if (response.ok !== true) {
+    throw new Error("OpenClaw Gateway did not reset the voice session");
+  }
+}
+
+/**
+ * Checks whether the Gateway answers a lightweight history request.
+ *
+ * @param gatewayCall - Function used to invoke OpenClaw Gateway methods.
+ * @param sessionKey - Session to probe.
+ * @param agentId - Agent that owns the session.
+ * @returns True when the Gateway answered; the failure is not thrown.
+ */
+export async function isGatewayReachable(
+  gatewayCall: GatewayCall,
+  sessionKey: string = appConfig.sessionKey,
+  agentId: string = appConfig.agentId,
+): Promise<boolean> {
+  try {
+    await gatewayCall("chat.history", { sessionKey, agentId, limit: 1 });
+    return true;
+  } catch {
+    return false;
+  }
+}

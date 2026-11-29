@@ -40,6 +40,10 @@ substituições explícitas, usa o agente `infra-monitor` e a sessão persistent
 
 ## Tratamento de erros e casos-limite
 
+`resetOpenClawSession` reinicia a sessão de voz (`sessions.reset`) para "nova
+conversa", e `isGatewayReachable` testa o Gateway com um histórico de uma
+mensagem sem lançar erro.
+
 Falhas da CLI incluem no erro o motivo informado pelo Gateway (até 200
 caracteres), sem os parâmetros da chamada. Rejeita JSON incompleto, sessão
 ativa, sessão arquivada sem `sessionId`, falta de `runId` ou timeout. A

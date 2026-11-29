@@ -5,6 +5,8 @@ import {
   createGatewayCall,
   extractChatMessageText,
   gatewayFailureMessage,
+  isGatewayReachable,
+  resetOpenClawSession,
   type GatewayCall,
   askOpenClaw,
 } from "../src/gateway.js";
@@ -223,5 +225,28 @@ test("reports the Gateway failure reason without echoing the request", () => {
   assert.equal(
     gatewayFailureMessage(`Gateway call failed: ${"x".repeat(500)}`).length,
     "OpenClaw Gateway command failed: ".length + 200,
+  );
+});
+
+test("resets the voice session and reports Gateway reachability", async () => {
+  const calls: Array<[string, Record<string, unknown>]> = [];
+  const ok: GatewayCall = async (method, params) => {
+    calls.push([method, params]);
+    return { ok: true };
+  };
+
+  await resetOpenClawSession(ok, "voice-session", "voice");
+  assert.deepEqual(calls[0], ["sessions.reset", { key: "voice-session", agentId: "voice" }]);
+  assert.equal(await isGatewayReachable(ok, "voice-session", "voice"), true);
+
+  await assert.rejects(
+    resetOpenClawSession(async () => ({ ok: false }), "voice-session", "voice"),
+    /did not reset/,
+  );
+  assert.equal(
+    await isGatewayReachable(async () => {
+      throw new Error("offline");
+    }),
+    false,
   );
 });
