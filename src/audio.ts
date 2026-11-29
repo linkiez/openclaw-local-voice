@@ -13,7 +13,13 @@ const PORTUGUESE_CONFIRMATION_PREFIXES = [
   ["oping", "cloud"],
 ] as const;
 
-function normalizeTokens(text: string): string[] {
+/**
+ * Splits text into lowercase alphanumeric tokens without diacritics.
+ *
+ * @param text - Transcribed or configured text.
+ * @returns Normalized tokens in their original order.
+ */
+export function normalizeTokens(text: string): string[] {
   return (
     text
       .normalize("NFKD")

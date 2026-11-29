@@ -43,6 +43,10 @@ erro explícito durante a inicialização.
 
 ## Exemplos
 
+`VOICE_AGENT_ALIASES` (`alias=agent-id`, separados por vírgula) define os nomes
+falados que direcionam um pedido a outro agente; entradas malformadas causam
+erro na inicialização.
+
 Configure `VOICE_MIC_SOURCE` e `OPENCLAW_SESSION_KEY` em um arquivo de ambiente
 local protegido.
 
