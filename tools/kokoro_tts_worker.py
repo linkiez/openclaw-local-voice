@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Persistent local Kokoro TTS worker with a slightly brighter pf_dora voice."""
+"""Persistent local Kokoro TTS worker for the Brazilian Portuguese voices."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 
@@ -25,9 +25,12 @@ VOICE_DATA_DIRECTORY = Path(
 )
 MODEL_PATH = VOICE_DATA_DIRECTORY / "models/kokoro/kokoro-v1.0.onnx"
 VOICES_PATH = VOICE_DATA_DIRECTORY / "models/kokoro/voices-v1.0.bin"
-VOICE = "pf_dora"
-PITCH_FACTOR = 1.08
-VOICE_NAME = f"{VOICE} (+8% pitch)"
+DEFAULT_VOICE = "pf_dora"
+# Brazilian Portuguese voices and the pitch factor applied to each one.
+# pf_dora is pitched 8% higher for a brighter, friendlier tone.
+VOICE_PITCH = {"pf_dora": 1.08, "pm_alex": 1.0, "pm_santa": 1.0}
+PITCH_FACTOR = VOICE_PITCH[DEFAULT_VOICE]
+VOICE_NAME = f"{DEFAULT_VOICE} (+8% pitch)"
 
 
 def encode_audio(samples: np.ndarray, sample_rate: int) -> dict[str, str | int]:
@@ -64,9 +67,15 @@ MAX_SPEED = 1.5
 
 
 def synthesize_text(
-    kokoro: Kokoro, text: str, speed: float = DEFAULT_SPEED
+    kokoro: Kokoro,
+    text: str,
+    speed: float = DEFAULT_SPEED,
+    voice: str = DEFAULT_VOICE,
 ) -> dict[str, str | int]:
-    """Synthesize one Portuguese reply with the existing Kokoro voice."""
+    """Synthesize one Portuguese reply with a supported Kokoro voice."""
+    if voice not in VOICE_PITCH:
+        raise ValueError("Kokoro voice is not supported")
+    pitch = VOICE_PITCH[voice]
     if isinstance(speed, bool) or not isinstance(speed, (int, float)):
         raise ValueError("Kokoro speech speed must be a number")
     if not MIN_SPEED <= speed <= MAX_SPEED:
@@ -78,18 +87,23 @@ def synthesize_text(
 
     samples, sample_rate = kokoro.create(
         text.strip(),
-        voice=VOICE,
-        speed=float(speed) / PITCH_FACTOR,
+        voice=voice,
+        speed=float(speed) / pitch,
         lang="pt-br",
     )
-    return encode_audio(raise_pitch(samples, PITCH_FACTOR), sample_rate)
+    if pitch != 1.0:
+        samples = raise_pitch(samples, pitch)
+    return encode_audio(samples, sample_rate)
+
+
+def _require_model_files() -> None:
+    if not MODEL_PATH.is_file() or not VOICES_PATH.is_file():
+        raise FileNotFoundError("Local Kokoro model files are missing")
 
 
 def load_kokoro() -> Kokoro:
     """Load the installed local Kokoro model and require its CUDA provider."""
-    if not MODEL_PATH.is_file() or not VOICES_PATH.is_file():
-        raise FileNotFoundError("Local Kokoro model files are missing")
-
+    _require_model_files()
     import onnxruntime as ort
     from kokoro_onnx import Kokoro as KokoroRuntime
 
@@ -101,13 +115,58 @@ def load_kokoro() -> Kokoro:
     return kokoro
 
 
-def handle_request(request: Any, kokoro: Kokoro | None) -> tuple[dict[str, str | int], Kokoro]:
-    """Validate one JSON request, initialize Kokoro lazily, and synthesize."""
+def load_kokoro_cpu() -> Kokoro:
+    """Load Kokoro on the CPU, used when the GPU has no memory left."""
+    _require_model_files()
+    import onnxruntime as ort
+    from kokoro_onnx import Kokoro as KokoroRuntime
+
+    session = ort.InferenceSession(str(MODEL_PATH), providers=["CPUExecutionProvider"])
+    kokoro = KokoroRuntime.from_session(session, str(VOICES_PATH))
+    LOGGER.warning("Loaded local Kokoro TTS voice %s on CPU", VOICE_NAME)
+    return kokoro
+
+
+def uses_cuda(kokoro: Kokoro) -> bool:
+    """Tell whether a loaded Kokoro instance runs on the CUDA provider."""
+    session = getattr(kokoro, "sess", None)
+    return session is not None and "CUDAExecutionProvider" in session.get_providers()
+
+
+def handle_request(
+    request: Any,
+    kokoro: Kokoro | None,
+    load: Callable[[], Kokoro] = load_kokoro,
+    load_cpu: Callable[[], Kokoro] = load_kokoro_cpu,
+) -> tuple[dict[str, str | int], Kokoro]:
+    """Validate one request, load Kokoro lazily, and synthesize.
+
+    Another program may hold the GPU memory. When loading or running on CUDA
+    fails, the worker switches to the CPU for the rest of its life, so the
+    assistant keeps speaking, only more slowly.
+    """
     if not isinstance(request, dict) or not isinstance(request.get("text"), str):
         raise ValueError("Invalid Kokoro worker request")
-    model = kokoro if kokoro is not None else load_kokoro()
     speed = request.get("speed", DEFAULT_SPEED)
-    return synthesize_text(model, request["text"], speed), model
+    voice = request.get("voice", DEFAULT_VOICE)
+
+    model = kokoro
+    if model is None:
+        try:
+            model = load()
+        except Exception as error:
+            LOGGER.warning("Kokoro could not start on CUDA (%s); using CPU", type(error).__name__)
+            model = load_cpu()
+    try:
+        return synthesize_text(model, request["text"], speed, voice), model
+    except ValueError:
+        raise
+    except Exception as error:
+        if not uses_cuda(model):
+            raise
+        LOGGER.warning("Kokoro failed on CUDA (%s); switching to CPU", type(error).__name__)
+        model = load_cpu()
+        return synthesize_text(model, request["text"], speed, voice), model
 
 
 def main() -> int:

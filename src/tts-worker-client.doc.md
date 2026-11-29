@@ -2,7 +2,8 @@
 
 ## Visão geral
 
-Mantém a comunicação NDJSON com o worker Python que fala com a voz `pf_dora` com tom 8% mais agudo.
+Mantém a comunicação NDJSON com o worker Python que fala com a voz `pf_dora` com tom 8% mais agudo por padrão; cada pedido pode
+escolher outra voz brasileira (`pm_alex`, `pm_santa`).
 
 ## Responsabilidades
 

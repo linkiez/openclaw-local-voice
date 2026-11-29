@@ -93,10 +93,11 @@ export class KokoroWorkerClient {
    *
    * @param text - Plain assistant reply to synthesize.
    * @param speed - Optional speech rate; the worker default is used when omitted.
+   * @param voice - Optional Kokoro voice; the worker default is used when omitted.
    * @returns Synthesized mono PCM16 audio.
    * @throws {Error} If the local worker or synthesis fails.
    */
-  synthesize(text: string, speed?: number): Promise<PcmAudio> {
+  synthesize(text: string, speed?: number, voice?: string): Promise<PcmAudio> {
     if (this.closed) {
       return Promise.reject(new Error("Kokoro worker client is closed"));
     }
@@ -105,7 +106,11 @@ export class KokoroWorkerClient {
     return new Promise((resolve, reject) => {
       this.pending.push({ resolve, reject });
       try {
-        const request = speed === undefined ? { text } : { text, speed };
+        const request = {
+          text,
+          ...(speed === undefined ? {} : { speed }),
+          ...(voice === undefined ? {} : { voice }),
+        };
         child.stdin.write(`${JSON.stringify(request)}\n`, (error) => {
           if (error) {
             this.failPending(new Error("Could not send text to Kokoro worker", {

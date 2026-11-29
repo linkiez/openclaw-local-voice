@@ -5,6 +5,7 @@ import numpy as np
 
 from tools.kokoro_tts_worker import (
     PITCH_FACTOR,
+    handle_request,
     encode_audio,
     raise_pitch,
     synthesize_text,
@@ -59,6 +60,50 @@ class KokoroWorkerTests(unittest.TestCase):
         for invalid in (0.1, 3, "fast", True):
             with self.assertRaises(ValueError):
                 synthesize_text(kokoro, "Olá", invalid)
+
+
+    def test_synthesis_uses_a_requested_male_voice_without_pitch_shift(self):
+        kokoro = KokoroStub()
+        response = synthesize_text(kokoro, "Olá", 0.95, "pm_alex")
+
+        self.assertEqual(kokoro.call[1]["voice"], "pm_alex")
+        self.assertAlmostEqual(kokoro.call[1]["speed"], 0.95)
+        self.assertEqual(len(base64.b64decode(response["pcm16"])) // 2, 1_100)
+        with self.assertRaises(ValueError):
+            synthesize_text(kokoro, "Olá", 0.95, "af_bella")
+
+
+    def test_falls_back_to_cpu_when_cuda_cannot_load(self):
+        cpu = KokoroStub()
+
+        def fail_cuda():
+            raise RuntimeError("out of memory")
+
+        response, model = handle_request({"text": "Olá"}, None, fail_cuda, lambda: cpu)
+
+        self.assertIs(model, cpu)
+        self.assertIn("pcm16", response)
+
+    def test_switches_to_cpu_when_cuda_synthesis_fails(self):
+        class CudaStub(KokoroStub):
+            class Session:
+                def get_providers(self):
+                    return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+
+            sess = Session()
+
+            def create(self, text, **options):
+                raise RuntimeError("CUDA failure")
+
+        cpu = KokoroStub()
+        response, model = handle_request({"text": "Olá"}, CudaStub(), lambda: None, lambda: cpu)
+
+        self.assertIs(model, cpu)
+        self.assertIn("pcm16", response)
+
+    def test_does_not_fall_back_for_invalid_requests(self):
+        with self.assertRaises(ValueError):
+            handle_request({"text": "Olá", "voice": "af_bella"}, KokoroStub(), lambda: None, lambda: None)
 
 
 if __name__ == "__main__":
